@@ -529,11 +529,14 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
     """F-095 (CP6C-A-2): the drains that release a mass delete leave the payload table as it is (a drop is O(1)), and
     the next write shrinks it. bind-u9 shrank it inside the drop, under live_lock: one drain hold walked every entry of
     the old table, on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
-    Timelog._lock_stats() on one table of 2M payloads: its size across the drains, and the drains' longest hold in CPU
-    time against the next write's shrink, one walk of that table. A drain hold looks up at most 4096 epochs: the walk
-    took 9.0x and 12.4x as long on 3.14t and 3.13, and a drain that walked the table would come near 1x. Both holds use
-    one table, so the host's caches cancel out. Compared across sizes, a hosted runner held 4096 lookups 5.6x as long
-    in a 1M table as in a 100k one, the larger out of its cache (CI run 49055785122, F-392)."""
+    Timelog._lock_stats() on one table of 2M payloads: its size across the drains (a rebuild fails there first), and
+    the drains' longest hold in CPU time against the next write's shrink, which walks that table, builds the new one
+    and frees the old, a munmap of about 84 MB. A drain hold looks up at most 4096 epochs: the shrink took 9x to 13x as
+    long here, about 5x under heavy load. So the line fails a drain that rebuilt or freed the table (near 1x); a drain
+    that only read every entry once came to 3x to 4x and passes, as it passed the comparison across sizes before
+    (F-392's verifier). Both holds use one table, so its size is the same on both sides. Compared across sizes, a
+    hosted runner held 4096 lookups 5.6x as long in a 1M table as in a 100k one, the larger out of its cache (CI run
+    49055785122, F-392)."""
     _require_hooks(compat_runtime, free_threaded=False)
     import array
 
@@ -560,9 +563,9 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
 
     # The shortest of 3 runs each: other processes' memory traffic now and then stretches one 4096-lookup hold (see the
     # F-171 test above).
-    drain, walk = (min(x) for x in zip(*(holds(2_000_000) for _ in range(3))))
-    assert 2 * drain < walk, (f"draining 1.98M removed payloads held live_lock {drain / 1e3:.0f} us of CPU, "
-                              f"{drain / walk:.2f} of the write's walk of the same table ({walk / 1e3:.0f} us)")
+    drain, shrink = (min(x) for x in zip(*(holds(2_000_000) for _ in range(3))))
+    assert 2 * drain < shrink, (f"draining 1.98M removed payloads held live_lock {drain / 1e3:.0f} us of CPU, "
+                                f"{drain / shrink:.2f} of the write's shrink of the same table ({shrink / 1e3:.0f} us)")
 
 
 _TABLE_RACE = dedent(
