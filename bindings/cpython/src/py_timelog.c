@@ -3171,7 +3171,21 @@ error_stream:
     if (opens != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
         committed = 0;
     }
-    return tl_py_not_own(self, committed);
+    (void)tl_py_not_own(self, committed);
+    /* The note goes on a copy of an error other code holds, and the copy runs its class's code, which can close and
+     * reopen the log after the check above (Codex 110.4): the note then counts rows that went with the closed log, so
+     * the call's own error comes, raised from the noted one. CPython's shared MemoryError takes no cause (F-264). */
+    if (committed > 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
+        PyObject* noted = PyErr_GetRaisedException();
+        tl_py_raise_closed_under_extend(self, committed);
+        PyObject* err = PyErr_GetRaisedException();
+        if (!Py_IS_TYPE(err, (PyTypeObject*)PyExc_MemoryError)) {
+            PyException_SetCause(err, Py_XNewRef(noted));
+        }
+        Py_XDECREF(noted);
+        PyErr_SetRaisedException(err);
+    }
+    return NULL;
 }
 
 /*===========================================================================

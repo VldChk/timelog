@@ -4084,6 +4084,40 @@ def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
     log.close()
 
 
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+def test_f298_a_reopen_in_the_copy_of_the_input_s_error_fails_the_extend(raw):
+    """F-298, Codex 110.4: after extend()'s first commit of 1,024 rows its input raised an error that other code holds,
+    so the call copied it to add its note, and the class's __copy__ closed and reopened the log. The copy came with the
+    note of the 1,024 rows while the reopened log held none, so a retry of the rows after them lost them. Now extend()
+    raises TimelogError that names the lifecycle rule, raised from the noted copy. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    log = Timelog(maintenance="disabled")
+    held = []
+
+    class Held(Exception):
+        def __copy__(self):
+            log.close()
+            log.reopen()
+            return Held(*self.args)
+
+    def rows():
+        for i in range(1500):
+            if i == 1200:
+                held.append(Held("the input's own error"))   # other code holds it: extend() copies it
+                raise held[0]
+            yield (i, None)
+
+    with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was closed and reopened during this call, "
+                       f"which {_F298_RULE} of the log: the 1024 record\\(s\\) this call stored went with the closed "
+                       "log, and the reopened log holds none") as ei:
+        _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (type(ei.value.__cause__), ei.value.__cause__.__cause__) == (Held, held[0])
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("route", ["rows_iter", "generator", "raw_generator", "objects_iter"])
 def test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check(route):
     """F-298 with F-327 (merge 2, owed item 15): the C parse checked each row against the min_ts floor as it was then.
