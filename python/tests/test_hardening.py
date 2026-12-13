@@ -1306,7 +1306,7 @@ def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
 # 3.14 list and a 1-tuple share a size class, and a freed tuple's cached hash, -1, lies where a list keeps its item
 # pointer; every other tuple stays, so the freed ones' bytes stay too.
 _F295_SCRIPT = textwrap.dedent("""
-    import collections, copy, gc, json, sys, sysconfig, _testcapi
+    import collections, copy, gc, json, sys, sysconfig, warnings, _testcapi
     from array import array
     from timelog import Timelog, _timelog
 
@@ -1336,13 +1336,57 @@ _F295_SCRIPT = textwrap.dedent("""
         yield from pre
         raise held[0]
 
+    # b3-verify V-2: one allocation fails from these inputs' raise. On CPython 3.13 a raise or call of extend()'s
+    # except clause past code unit 256 then keeps the frames of the error's traceback, and they hold the input.
+    class Fails:   # sized objects that raise after the first commit: the except clause re-raises the C stream's error
+        def __init__(self):
+            self.items = [p] * 1500
+
+        def __len__(self):
+            return len(self.items)
+
+        def __iter__(self):
+            for i, x in enumerate(self.items):
+                if i == 1100:
+                    err = ValueError("the objects failed")
+                    fail_here()
+                    raise err
+                yield x
+
+    def hook_raises():   # N1's [raises] case: the skip warning's hook reopens the log, then raises
+        def rows(objs):
+            yield (1.5, p)   # skipped under insert_on_error=True: extend()'s close of its input warns
+            for i, x in enumerate(objs):
+                if i == 1500:
+                    w.close()   # after the first commit: the second raises "Timelog is closed" with the note
+                yield (i, x)
+
+        def show(message, category, *args, **kwargs):
+            if category is RuntimeWarning and w.closed:
+                w.reopen()
+                err = LookupError("the hook's own error")
+                fail_here()
+                raise err
+
+        shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                warnings.simplefilter("always", RuntimeWarning)
+                warnings.showwarning = show
+                w.extend(rows([p] * 3000), insert_on_error=True)
+        finally:
+            warnings.showwarning = shown
+
     calls = {"next_batch": lambda: it.next_batch(5), "copy_timestamps": span.copy_timestamps,
              "objects().copy()": objs.copy, "extend(a list)": lambda: w.extend(rows),
              "bulk_append(a deque)": lambda: w.bulk_append(ts, dq),
              "bulk_append(a list subclass)": lambda: w.bulk_append(ts, sub),
              "a row that is not a tuple": lambda: _timelog.Timelog.extend(w, row9),
              "extend()'s copy of a held error": lambda: w.extend(copied()),
-             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
+             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps)),
+             "extend()'s sized input, failing from its objects' raise": lambda: w.extend(range(1500), Fails()),
+             "extend()'s skip warning hook, failing from its raise": hook_raises}
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
         calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
     # codex-16: name: (the rows the write was given, whether its input ends in an error). A return or an error's
@@ -1350,7 +1394,9 @@ _F295_SCRIPT = textwrap.dedent("""
     wrote = {"extend(a list)": (rows, False), "bulk_append(a deque)": (rows, False),
              "bulk_append(a list subclass)": (rows, False), "a row that is not a tuple": ([], True),
              "extend()'s copy of a held error": (pre, True), "extend()'s copy of an error that keeps lists": (pre, True),
-             "extend()'s copy after a collection": (pre, True)}
+             "extend()'s copy after a collection": (pre, True),
+             "extend()'s sized input, failing from its objects' raise": (pre, True),
+             "extend()'s skip warning hook, failing from its raise": (pre, True)}
     wrong, late = [], []
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
@@ -1360,11 +1406,16 @@ _F295_SCRIPT = textwrap.dedent("""
     except ImportError:
         pass
 
-    arm = []   # the failure to arm at the copy's first Python frame, after a collection
+    arm = []   # the failure to arm at the copy's first Python frame, after a collection, or at an input's raise
 
     def at_copy(code, offset):   # copy.copy's entry; a free-threaded build calls copy._reconstruct, not copy.copy
         if arm:
             gc.collect()
+            _testcapi.set_nomemory(arm[0], arm[0] + 1)
+            arm.clear()
+
+    def fail_here():   # an input's raise, for the calls that fail from there
+        if arm:
             _testcapi.set_nomemory(arm[0], arm[0] + 1)
             arm.clear()
 
@@ -1384,7 +1435,7 @@ _F295_SCRIPT = textwrap.dedent("""
         # A collection empties the list free list on a free-threaded build: off here, so a call's only collection is
         # the one at_copy makes, at a fixed point (dur-s-1).
         gc.disable()
-        if "collection" in name:
+        if "collection" in name or "failing from" in name:
             arm.append(k)
         else:
             _testcapi.set_nomemory(k, k + 1)
@@ -1423,7 +1474,7 @@ _F295_SCRIPT = textwrap.dedent("""
         return got
 
     refs = sys.getrefcount(p)
-    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
+    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s") else 8)})
            for name, call in calls.items()}
     print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs, "wrong": wrong,
                       "late": late}))
@@ -1442,7 +1493,11 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
     tuple() would iterate. codex-16: each write runs on a log of its own, and its rows are read before that log
     closes: the input's first rows, all of them under a return, whole chunks of 1,024 under an error, as many as
-    its note says. A write that returned with nothing stored passed this test before."""
+    its note says. A write that returned with nothing stored passed this test before. F-395 (b3-verify V-2): from the
+    raise of a sized input's objects after the first commit, and of N1's skip warning hook after its reopen, one
+    allocation fails at a time: CPython 3.13 allocates the int it pushes for a handler at a raise or call past code
+    unit 256, and when that fails it keeps the frames of the error's traceback, with the input they hold. extend()'s
+    except clause keeps its own under unit 256."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
