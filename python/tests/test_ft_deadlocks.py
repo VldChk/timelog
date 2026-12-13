@@ -528,16 +528,18 @@ def test_f171_a_reader_exit_holds_pin_lock_no_longer_with_more_blocked_payloads(
 def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table(compat_runtime):
     """F-095 (CP6C-A-2): the drains that release a mass delete leave the payload table as it is (a drop is O(1)), and
     the next write shrinks it. bind-u9 shrank it inside the drop, under live_lock: one drain hold walked every entry of
-    the old table, so the longest live_lock hold of those drains grew 8.6x to 18.4x from 100k to 1M payloads (1.5x
-    before bind-u9), on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
-    Timelog._lock_stats(): the table's size across the drains, and their longest hold in CPU time at 10x the payloads,
-    as lock_probes.py compares holds."""
+    the old table, on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
+    Timelog._lock_stats() on one table of 2M payloads: its size across the drains, and the drains' longest hold in CPU
+    time against the next write's shrink, one walk of that table. A drain hold looks up at most 4096 epochs: the walk
+    took 9.0x and 12.4x as long on 3.14t and 3.13, and a drain that walked the table would come near 1x. Both holds use
+    one table, so the host's caches cancel out. Compared across sizes, a hosted runner held 4096 lookups 5.6x as long
+    in a 1M table as in a 100k one, the larger out of its cache (CI run 49055785122, F-392)."""
     _require_hooks(compat_runtime, free_threaded=False)
     import array
 
     from timelog import Timelog
 
-    def drain_hold(n):
+    def holds(n):
         log = Timelog(maintenance="disabled", busy_policy="silent")
         log.bulk_append(array.array("q", range(n)), [object() for _ in range(n)])
         cap = log._lock_stats(True)["live_cap"]
@@ -547,20 +549,20 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
         while log.maint_step():
             pass
         st, left = log._lock_stats(True), log.retired_queue_len
-        log.append(n, object())                     # the write after the deletes
-        after = log._lock_stats()["live_cap"]
+        log.append(n, object())                     # the write after the deletes: its shrink walks the table once
+        wr = log._lock_stats()
         log.close()
         assert left == 0 and st["live_lock"][0] >= n - n // 100, f"trigger not reached: {left} undrained, {st}"
         assert st["live_cap"] == cap, f"a drain rebuilt the payload table under live_lock: {cap} -> {st['live_cap']}"
-        assert after < cap // 16, f"the write after deleting 99 % of {n} payloads left the table at {after} of {cap}"
-        return st["live_lock"][1]
+        assert wr["live_cap"] < cap // 16, (f"the write after deleting 99 % of {n} payloads left the table at "
+                                            f"{wr['live_cap']} of {cap}")
+        return st["live_lock"][1], wr["live_lock"][1]
 
-    # The shortest of 3 drains per size: other processes' memory traffic now and then stretches one 4096-lookup hold
-    # in the large table (see the F-171 test above); measured 1.3x to 1.5x, against 8.6x to 15.5x with the shrink in
-    # the drop.
-    small, big = (min(drain_hold(n) for _ in range(3)) for n in (100_000, 1_000_000))
-    assert big < 5 * small, (f"draining 990k removed payloads holds live_lock {big / small:.1f}x as long as 99k "
-                             f"({big / 1e3:.0f} us of CPU)")
+    # The shortest of 3 runs each: other processes' memory traffic now and then stretches one 4096-lookup hold (see the
+    # F-171 test above).
+    drain, walk = (min(x) for x in zip(*(holds(2_000_000) for _ in range(3))))
+    assert 2 * drain < walk, (f"draining 1.98M removed payloads held live_lock {drain / 1e3:.0f} us of CPU, "
+                              f"{drain / walk:.2f} of the write's walk of the same table ({walk / 1e3:.0f} us)")
 
 
 _TABLE_RACE = dedent(
