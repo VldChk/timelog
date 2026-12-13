@@ -705,7 +705,12 @@ static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
         Py_XDECREF(warm[i]);
     }
     PyErr_Clear();   /* a list not made is one fewer in the free list */
+    /* The steps read exc's class after its code runs, which can give exc another class and free this one (F-317,
+     * Codex 109.4): held here, as copy.copy's frame holds it. A heap type's count is deferred on 3.14t, so the
+     * release frees nothing and runs no code. */
+    PyObject* cls = Py_NewRef((PyObject*)Py_TYPE(exc));
     PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;
+    Py_DECREF(cls);
 #else
     PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
 #endif

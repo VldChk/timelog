@@ -1535,6 +1535,61 @@ def test_f295_extend_copies_a_held_error_in_copy_copy_s_steps(cls, name, context
     log.close()
 
 
+# F-317: a metaclass __getattr__, which the __copy__ lookup of extend()'s copy runs, gives the held error another class
+# and collects the old one, which nothing else holds.
+_F317_SCRIPT = textwrap.dedent("""
+    import gc, json, weakref
+    from timelog import Timelog
+
+    class Other(ValueError):
+        pass
+
+    armed = []
+
+    class Meta(type):
+        def __getattr__(cls, name):
+            if name == "__copy__" and armed:
+                armed.clear()
+                held[0].__class__ = Other
+                del cls
+                gc.collect()
+                if old() is None:   # the copy steps read the class again: a release build hangs at exit
+                    print("the error's class was freed inside its own __copy__ lookup", file=sys.stderr, flush=True)
+                    os._exit(3)
+            raise AttributeError(name)
+
+    class E(ValueError, metaclass=Meta):
+        pass
+
+    held = [E("upstream down")]   # other code holds it: extend() copies it to add its note
+    old = weakref.ref(E)
+    del E
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        armed.append(True)
+        raise held[0]
+
+    log = Timelog(maintenance="disabled")
+    try:
+        log.extend(rows())
+    except ValueError as e:
+        out = [type(e).__name__, e.__notes__]
+    log.close()
+    print(json.dumps(out))
+""")
+
+
+def test_f317_the_copy_keeps_the_class_that_its_own_lookup_drops():
+    """F-317, Codex 109.4: free-threaded 3.14+ copies a held error in C, in copy.copy's steps, which read the error's
+    class again after the class's code ran. A metaclass __getattr__ run by the __copy__ lookup gave the error another
+    class and collected the old one: the steps read freed memory, a release build hung at exit and a debug build died
+    by SIGSEGV. The copy holds the class now, as copy.copy's frame does."""
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info >= (3, 14)):
+        pytest.skip("only free-threaded 3.14+ copies in C; elsewhere copy.copy's frame holds the class")
+    assert _child(_F317_SCRIPT) == ["Other", [_NOTE.format(1024)]]
+
+
 # One allocation failure at a time in extend() of a sized input whose last row is bad, in both forms.
 _F297_SCRIPT = textwrap.dedent("""
     import json, _testcapi
