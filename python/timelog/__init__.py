@@ -182,6 +182,23 @@ def _floor_kept(log: Any, floor: int | None) -> Iterator[tuple[int, object]]:
     yield from ()
 
 
+def _close_input(log: Any, stream: Generator[Any, Any, Any], e: BaseException) -> None:
+    """extend()'s except clause, but its raise, after the C stream raised e: the close of its input, which raises in
+    e's place what takes it. The close runs code, as the skip warning's hook, that can close and reopen the log: e's
+    note then counts rows that went with the closed log, and goes (F-298, N1); an error of that code takes e's note
+    unless it reopened the log (F-269). A function of its own (F-395): CPython 3.13 allocates the int it pushes for
+    a handler at a raise or call past code unit 256, and when that fails it keeps the frames of the error's
+    traceback; in the clause these lines put its raises past 256. The clause keeps this call and its raise only."""
+    opened = log._options   # every open replaces it
+    try:
+        stream.close()
+        if log._options is not opened:
+            _CTimelog._renote(log, e, None)   # raises e's copy, with no note
+    except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
+        _CTimelog._renote(log, c, e if log._options is opened else None)
+        raise
+
+
 class Timelog(_CTimelog):
     """Time-indexed multimap for (timestamp, object) records.
 
@@ -611,15 +628,12 @@ class Timelog(_CTimelog):
         try:
             super().extend(stream, mostly_ordered=mostly_ordered)
         except BaseException as e:
-            # No code that can raise runs before the raise: an ABC's isinstance() can raise RecursionError near the
-            # stack's end, in place of e and its note (F-286). Count and warn the skips now; a return ran the input
-            # to its end.
+            # No code that can raise runs before the raise but _close_input, which raises what takes e's place: an
+            # ABC's isinstance() can raise RecursionError near the stack's end, in place of e and its note (F-286).
+            # Nothing else goes here: on CPython 3.13 a raise or call past code unit 256 can keep the error's frames
+            # (_close_input). Count and warn the skips now; a return ran the input to its end.
             if type(stream) is _GeneratorType:
-                try:
-                    stream.close()
-                except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-                    _CTimelog._renote(self, c, e)
-                    raise
+                _close_input(self, stream, e)
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.

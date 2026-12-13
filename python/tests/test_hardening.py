@@ -1306,7 +1306,7 @@ def test_f272_a_copy_that_changes_its_class_never_passes_another_call_s_note():
 # 3.14 list and a 1-tuple share a size class, and a freed tuple's cached hash, -1, lies where a list keeps its item
 # pointer; every other tuple stays, so the freed ones' bytes stay too.
 _F295_SCRIPT = textwrap.dedent("""
-    import collections, copy, gc, json, sys, sysconfig, _testcapi
+    import collections, copy, gc, json, sys, sysconfig, warnings, _testcapi
     from array import array
     from timelog import Timelog, _timelog
 
@@ -1336,13 +1336,57 @@ _F295_SCRIPT = textwrap.dedent("""
         yield from pre
         raise held[0]
 
+    # b3-verify V-2: one allocation fails from these inputs' raise. On CPython 3.13 a raise or call of extend()'s
+    # except clause past code unit 256 then keeps the frames of the error's traceback, and they hold the input.
+    class Fails:   # sized objects that raise after the first commit: the except clause re-raises the C stream's error
+        def __init__(self):
+            self.items = [p] * 1500
+
+        def __len__(self):
+            return len(self.items)
+
+        def __iter__(self):
+            for i, x in enumerate(self.items):
+                if i == 1100:
+                    err = ValueError("the objects failed")
+                    fail_here()
+                    raise err
+                yield x
+
+    def hook_raises():   # N1's [raises] case: the skip warning's hook reopens the log, then raises
+        def rows(objs):
+            yield (1.5, p)   # skipped under insert_on_error=True: extend()'s close of its input warns
+            for i, x in enumerate(objs):
+                if i == 1500:
+                    w.close()   # after the first commit: the second raises "Timelog is closed" with the note
+                yield (i, x)
+
+        def show(message, category, *args, **kwargs):
+            if category is RuntimeWarning and w.closed:
+                w.reopen()
+                err = LookupError("the hook's own error")
+                fail_here()
+                raise err
+
+        shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                warnings.simplefilter("always", RuntimeWarning)
+                warnings.showwarning = show
+                w.extend(rows([p] * 3000), insert_on_error=True)
+        finally:
+            warnings.showwarning = shown
+
     calls = {"next_batch": lambda: it.next_batch(5), "copy_timestamps": span.copy_timestamps,
              "objects().copy()": objs.copy, "extend(a list)": lambda: w.extend(rows),
              "bulk_append(a deque)": lambda: w.bulk_append(ts, dq),
              "bulk_append(a list subclass)": lambda: w.bulk_append(ts, sub),
              "a row that is not a tuple": lambda: _timelog.Timelog.extend(w, row9),
              "extend()'s copy of a held error": lambda: w.extend(copied()),
-             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps))}
+             "extend()'s copy of an error that keeps lists": lambda: w.extend(copied(Keeps)),
+             "extend()'s sized input, failing from its objects' raise": lambda: w.extend(range(1500), Fails()),
+             "extend()'s skip warning hook, failing from its raise": hook_raises}
     if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14)):   # 3.13t makes no copy
         calls["extend()'s copy after a collection"] = lambda: w.extend(copied())
     # codex-16: name: (the rows the write was given, whether its input ends in an error). A return or an error's
@@ -1350,7 +1394,9 @@ _F295_SCRIPT = textwrap.dedent("""
     wrote = {"extend(a list)": (rows, False), "bulk_append(a deque)": (rows, False),
              "bulk_append(a list subclass)": (rows, False), "a row that is not a tuple": ([], True),
              "extend()'s copy of a held error": (pre, True), "extend()'s copy of an error that keeps lists": (pre, True),
-             "extend()'s copy after a collection": (pre, True)}
+             "extend()'s copy after a collection": (pre, True),
+             "extend()'s sized input, failing from its objects' raise": (pre, True),
+             "extend()'s skip warning hook, failing from its raise": (pre, True)}
     wrong, late = [], []
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
@@ -1360,11 +1406,16 @@ _F295_SCRIPT = textwrap.dedent("""
     except ImportError:
         pass
 
-    arm = []   # the failure to arm at the copy's first Python frame, after a collection
+    arm = []   # the failure to arm at the copy's first Python frame, after a collection, or at an input's raise
 
     def at_copy(code, offset):   # copy.copy's entry; a free-threaded build calls copy._reconstruct, not copy.copy
         if arm:
             gc.collect()
+            _testcapi.set_nomemory(arm[0], arm[0] + 1)
+            arm.clear()
+
+    def fail_here():   # an input's raise, for the calls that fail from there
+        if arm:
             _testcapi.set_nomemory(arm[0], arm[0] + 1)
             arm.clear()
 
@@ -1384,7 +1435,7 @@ _F295_SCRIPT = textwrap.dedent("""
         # A collection empties the list free list on a free-threaded build: off here, so a call's only collection is
         # the one at_copy makes, at a fixed point (dur-s-1).
         gc.disable()
-        if "collection" in name:
+        if "collection" in name or "failing from" in name:
             arm.append(k)
         else:
             _testcapi.set_nomemory(k, k + 1)
@@ -1423,7 +1474,7 @@ _F295_SCRIPT = textwrap.dedent("""
         return got
 
     refs = sys.getrefcount(p)
-    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s copy") else 8)})
+    out = {name: sorted({one(name, call, k) for k in range(64 if name.startswith("extend()'s") else 8)})
            for name, call in calls.items()}
     print(json.dumps({"out": out, "rows": len(list(log.all())), "refs": sys.getrefcount(p) - refs, "wrong": wrong,
                       "late": late}))
@@ -1442,7 +1493,11 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     free-threaded build takes copy.copy's steps with no list; dur-s-3: bulk_append() of a list subclass, which
     tuple() would iterate. codex-16: each write runs on a log of its own, and its rows are read before that log
     closes: the input's first rows, all of them under a return, whole chunks of 1,024 under an error, as many as
-    its note says. A write that returned with nothing stored passed this test before."""
+    its note says. A write that returned with nothing stored passed this test before. F-395 (b3-verify V-2): from the
+    raise of a sized input's objects after the first commit, and of N1's skip warning hook after its reopen, one
+    allocation fails at a time: CPython 3.13 allocates the int it pushes for a handler at a raise or call past code
+    unit 256, and when that fails it keeps the frames of the error's traceback, with the input they hold. extend()'s
+    except clause keeps its own under unit 256."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
@@ -1533,6 +1588,61 @@ def test_f295_extend_copies_a_held_error_in_copy_copy_s_steps(cls, name, context
         assert (e.args[0], vars(e).get("tag")) == (arg, "state" if cls is _WithState else None)
     assert vars(held) == {}, "the error the caller holds changed"
     log.close()
+
+
+# F-317: a metaclass __getattr__, which the __copy__ lookup of extend()'s copy runs, gives the held error another class
+# and collects the old one, which nothing else holds.
+_F317_SCRIPT = textwrap.dedent("""
+    import gc, json, weakref
+    from timelog import Timelog
+
+    class Other(ValueError):
+        pass
+
+    armed = []
+
+    class Meta(type):
+        def __getattr__(cls, name):
+            if name == "__copy__" and armed:
+                armed.clear()
+                held[0].__class__ = Other
+                del cls
+                gc.collect()
+                if old() is None:   # the copy steps read the class again: a release build hangs at exit
+                    print("the error's class was freed inside its own __copy__ lookup", file=sys.stderr, flush=True)
+                    os._exit(3)
+            raise AttributeError(name)
+
+    class E(ValueError, metaclass=Meta):
+        pass
+
+    held = [E("upstream down")]   # other code holds it: extend() copies it to add its note
+    old = weakref.ref(E)
+    del E
+
+    def rows():
+        yield from ((i, i) for i in range(1100))
+        armed.append(True)
+        raise held[0]
+
+    log = Timelog(maintenance="disabled")
+    try:
+        log.extend(rows())
+    except ValueError as e:
+        out = [type(e).__name__, e.__notes__]
+    log.close()
+    print(json.dumps(out))
+""")
+
+
+def test_f317_the_copy_keeps_the_class_that_its_own_lookup_drops():
+    """F-317, Codex 109.4: free-threaded 3.14+ copies a held error in C, in copy.copy's steps, which read the error's
+    class again after the class's code ran. A metaclass __getattr__ run by the __copy__ lookup gave the error another
+    class and collected the old one: the steps read freed memory, a release build hung at exit and a debug build died
+    by SIGSEGV. The copy holds the class now, as copy.copy's frame does."""
+    if not (sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info >= (3, 14)):
+        pytest.skip("only free-threaded 3.14+ copies in C; elsewhere copy.copy's frame holds the class")
+    assert _child(_F317_SCRIPT) == ["Other", [_NOTE.format(1024)]]
 
 
 # One allocation failure at a time in extend() of a sized input whose last row is bad, in both forms.
@@ -4080,6 +4190,126 @@ def test_f298_an_error_after_a_reopen_notes_no_row(stop, raw):
             asked.set()
             thread.join(60)
     assert getattr(ei.value, "__notes__", None) is None, "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+def test_f298_a_reopen_in_the_copy_of_the_input_s_error_fails_the_extend(raw):
+    """F-298, Codex 110.4: after extend()'s first commit of 1,024 rows its input raised an error that other code holds,
+    so the call copied it to add its note, and the class's __copy__ closed and reopened the log. The copy came with the
+    note of the 1,024 rows while the reopened log held none, so a retry of the rows after them lost them. Now extend()
+    raises TimelogError that names the lifecycle rule, raised from the noted copy. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    log = Timelog(maintenance="disabled")
+    held = []
+
+    class Held(Exception):
+        def __copy__(self):
+            log.close()
+            log.reopen()
+            return Held(*self.args)
+
+    def rows():
+        for i in range(1500):
+            if i == 1200:
+                held.append(Held("the input's own error"))   # other code holds it: extend() copies it
+                raise held[0]
+            yield (i, None)
+
+    with pytest.raises(_timelog.TimelogError, match=f"^extend\\(\\): the log was closed and reopened during this call, "
+                       f"which {_F298_RULE} of the log: the 1024 record\\(s\\) this call stored went with the closed "
+                       "log, and the reopened log holds none") as ei:
+        _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    assert getattr(ei.value, "__notes__", None) is None
+    assert (type(ei.value.__cause__), ei.value.__cause__.__cause__) == (Held, held[0])
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("hook_raises", [False, True], ids=["returns", "raises"])
+def test_f298_a_reopen_in_the_skip_warning_after_the_stream_s_error_drops_its_note(hook_raises):
+    """F-298, Codex's N1, 110.4's twin in the facade: under the deprecated insert_on_error=True extend() closes its
+    input after the C stream raised, and the skip warning's hook there closed and reopened the log. The stream's error,
+    or the hook's own in its place, came with the note of the 1,024 rows the closed log took, while the reopened log
+    held none. Now it comes with no note."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1500:
+                log.close()      # after the first commit: the stream raises "Timelog is closed" with its note
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning and log.closed:
+            log.reopen()
+            if hook_raises:
+                raise LookupError("the hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(LookupError if hook_raises else _timelog.TimelogError) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+def test_f395_a_reopen_in_the_copy_of_the_skip_warning_s_error_drops_its_note():
+    """F-395, b3-verify's V-1: N1's route with the reopen in the copy. The skip warning's hook raised an error, which
+    extend() copied to give it the C stream's note of the 1,024 rows, and the class's __copy__ reopened the log the
+    input had closed. The facade's check of a reopen ran before the copy, so the copy came with that note while the
+    reopened log held none. Now it comes with no note. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+    armed = []
+
+    class Held(LookupError):
+        def __copy__(self):
+            if armed:
+                armed.clear()
+                log.reopen()     # the input closed the log; the copy reopens it
+            return Held(*self.args)
+
+    held = Held("the hook's own error")   # other code holds it: extend() copies it to note it
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1500:
+                log.close()      # after the first commit: the stream raises "Timelog is closed" with its note
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning:
+            armed.append(1)
+            raise held
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(Held) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
     assert (log.closed, len(log)) == (False, 0)
     log.close()
 
