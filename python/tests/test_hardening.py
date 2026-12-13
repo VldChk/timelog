@@ -4211,6 +4211,54 @@ def test_f298_a_reopen_in_the_skip_warning_after_the_stream_s_error_drops_its_no
     log.close()
 
 
+def test_f395_a_reopen_in_the_copy_of_the_skip_warning_s_error_drops_its_note():
+    """F-395, b3-verify's V-1: N1's route with the reopen in the copy. The skip warning's hook raised an error, which
+    extend() copied to give it the C stream's note of the 1,024 rows, and the class's __copy__ reopened the log the
+    input had closed. The facade's check of a reopen ran before the copy, so the copy came with that note while the
+    reopened log held none. Now it comes with no note. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+    armed = []
+
+    class Held(LookupError):
+        def __copy__(self):
+            if armed:
+                armed.clear()
+                log.reopen()     # the input closed the log; the copy reopens it
+            return Held(*self.args)
+
+    held = Held("the hook's own error")   # other code holds it: extend() copies it to note it
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1500:
+                log.close()      # after the first commit: the stream raises "Timelog is closed" with its note
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning:
+            armed.append(1)
+            raise held
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(Held) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("route", ["rows_iter", "generator", "raw_generator", "objects_iter"])
 def test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check(route):
     """F-298 with F-327 (merge 2, owed item 15): the C parse checked each row against the min_ts floor as it was then.

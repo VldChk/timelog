@@ -706,8 +706,9 @@ static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
     }
     PyErr_Clear();   /* a list not made is one fewer in the free list */
     /* The steps read exc's class after its code runs, which can give exc another class and free this one (F-317,
-     * Codex 109.4): held here, as copy.copy's frame holds it. A heap type's count is deferred on 3.14t, so the
-     * release frees nothing and runs no code. */
+     * Codex 109.4): held here, as copy.copy's frame holds it. A heap type's count is deferred on 3.14t once it has
+     * its unique id, so the release frees nothing and runs no code; a class the id pool could not grow for (memory
+     * exhaustion) keeps a plain count, and its release can free it (F-395, b3-verify N-3). */
     PyObject* cls = Py_NewRef((PyObject*)Py_TYPE(exc));
     PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;
     Py_DECREF(cls);
@@ -3890,7 +3891,8 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
 
 /* _renote(err, noted): the error the facade's extend() raises for err, an error
  * of code it ran, as tl_py_renote makes the C stream's, with noted's extend()
- * note when noted is not None (F-269). One implementation for both: the
+ * note when noted is not None (F-269) and the log was not reopened while the
+ * note went on (F-395). One implementation for both: the
  * facade's except clause holds err, so a change goes on a copy. Returns err
  * when it is that error, else raises the error here, as the C stream does: a
  * raise in the facade's except clause would replace its __context__, such as
@@ -3920,7 +3922,13 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
     Py_XDECREF(seq);
     tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
     PyErr_Clear();   /* no module state: no busy error of ours to convert */
+    uint64_t opens = atomic_load_explicit(&self->opens, memory_order_acquire);
     PyObject* err = tl_py_renote(st, Py_NewRef(args[0]), own, 0);
+    /* The note goes on a copy, and the copy runs the class's code, which can close and reopen the log (F-395, 110.4's
+     * route through the facade): the note then counts rows that went with the closed log, and goes. */
+    if (own != NULL && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
+        err = tl_py_renote(st, err, NULL, 0);
+    }
     Py_XDECREF(own);
     if (err != args[0]) {
         PyErr_SetRaisedException(err);   /* steals err */
