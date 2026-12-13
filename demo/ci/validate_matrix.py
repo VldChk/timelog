@@ -196,10 +196,10 @@ def tsan_findings(texts: list[str], stock: bool) -> tuple[list[str], str]:
     outside the TSan runtime is in _timelog), or an access raced inside a C-API call that timelog made (a _timelog frame
     deeper in a racing stack: PyDict_Next on a dict another thread writes, cp2b-a-9). The second kind is left out only
     when it is a data race and CPython's own list names the CPython frames above timelog's (cpython_known: its
-    PyObject_Realloc race #132070 under PyDict_GetItemStringRef; the list names races, so a heap-use-after-free
-    under the same frames counts, Codex 111.7); the first kind never is: a name-based rule would hide a race between
-    timelog and the CPython function it names (cp0-a-9, F-084). A WARNING with no _timelog frame is the interpreter's
-    own.
+    PyObject_Realloc race #132070 under PyDict_GetItemStringRef). TSan itself applies a race: entry to a
+    heap-use-after-free too; this counter does not, so a use after free under those frames counts (Codex 111.7). The
+    first kind is never left out: a name-based rule would hide a race between timelog and the CPython function it
+    names (cp0-a-9, F-084). A WARNING with no _timelog frame is the interpreter's own.
     On a stock free-threaded interpreter (stock: ft-tsan and CI's free-threaded job), whose allocator and stop-the-world
     are atomics in uninstrumented libpython, two kinds of data race are not counted either. One whose previous access is
     by a finished thread: that is how memory a joined thread's object used looks when a new object reuses it (F-175's

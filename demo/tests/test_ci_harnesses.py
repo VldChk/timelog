@@ -1706,7 +1706,7 @@ class MatrixMachineryTests(unittest.TestCase):
         self.assertIn("heap-use-after-free", freed, "trigger not reached: the fixture's header changed")
         cases = (("F-004 reverted: PyDict_Next against insertdict, both orders", F084_CAPI_RACE_UNDER_TIMELOG, 2),
                  ("CPython's PyObject_Realloc race #132070 under a timelog call", F084_CPYTHON_RACE_UNDER_TIMELOG, 0),
-                 ("a use after free under the frames of that race: the list names races only (Codex 111.7)",
+                 ("a use after free under the frames of that race: only a data race is exempt (Codex 111.7)",
                   freed, 1),
                  ("timelog's own access against a function CPython's list names", own, 1))
         for leg in ("ft-tsan", "ft-tsan-full"):
@@ -2017,9 +2017,9 @@ class DurabilityHarnessTests(unittest.TestCase):
             a, said = argparse.Namespace(first=1, count=40, jobs=1, stop=False, floors=True, timeout=5), io.StringIO()
             with self.subTest(timers=timers), mock.patch.object(dur, "TIMERS", timers), mock.patch.object(dur, "HOOKS", False):
                 # F-393 skips ki_timer's floor in a macOS slice of these builds; this test is about TIMERS alone
-                with mock.patch.dict(dur.SLICE_SKIP, {"ki_timer": set()}):
-                    with mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said):
-                        self.assertEqual(dur.batch(a, {"interrupts"}), len(low))
+                with (mock.patch.dict(dur.SLICE_SKIP, {"ki_timer": set()}),
+                      mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said)):
+                    self.assertEqual(dur.batch(a, {"interrupts"}), len(low))
                 self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)", said.getvalue()), low)
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))

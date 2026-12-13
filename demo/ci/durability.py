@@ -114,7 +114,8 @@ FLOORS = [("rows", 1000, ""), ("checks", 8, ""), ("busy", .3, ""), ("notes", .02
           ("nomem_sweeps", 1, "nomem"), ("nomem_windows", 25, "nomem"), ("nomem_memerrors", 15, "nomem"),
           ("nomem_shared", 6, "nomem"), ("nomem_deletes", 4, "nomem"), ("nomem_open", .25, "nomem"),
           ("edge_recursions", .8, ""), ("ki_long", .001, "interrupts+hooks+timers"), ("ki_frame", .05, "interrupts")]
-# Ten unmutated slices on each build that runs one with floors (verify-dur-n): the misses, by build.
+# Ten unmutated slices on each build that runs one with floors (verify-dur-n), and #26's CI on macOS (F-393): the
+# misses, by build.
 SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 hooks: 3 in programs 1 to 40, 22 before
               "caller_busy": {"faults+hooks+interrupts", "faults+hooks+interrupts+threads"},   # both, see below
               "capture_races": {"faults+hooks+interrupts+threads"},   # 3.14t hooks, 1 of 10
@@ -156,8 +157,9 @@ SLICE_SKIP = {"backpressure": {"faults+hooks+interrupts"},             # 3.13 ho
 # 98,765,000 (0 < 2, twice) and 98,779,000 (1 < 2), and 0668bb7's harness misses both (0 < 2): a timer's Ctrl-C counts
 # only where it lands inside the call, which the machine's pace sets.
 # #26's CI at 1b257018 (run 49055785194): macOS's hosted runners missed ki_timer in programs 1 to 40 on 3.12, 3.13 and
-# 3.14 Release (0, 1 and 1 < 2), with ki 219 to 285, stream_ki 7 and 8 and ki_frame 10 and 11: their SIGALRM lands
-# after timer_ki's write or delete. The same slice on Linux counts ki_timer 7 on 3.13 and 8 on 3.14t (F-393).
+# 3.14 Release (0, 1 and 1 < 2; 6 and 3 on 3.12 and 3.14 at a6343d2a, the same timer_ki), with ki 219 to 285,
+# stream_ki 7 and 8 and ki_frame 10 and 11: their SIGALRM lands late, mostly after timer_ki's write or delete. The
+# same slice on Linux counts ki_timer 7 on 3.13 and 8 on 3.14t (F-393).
 
 
 class Loss(AssertionError):
