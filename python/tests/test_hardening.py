@@ -4118,6 +4118,44 @@ def test_f298_a_reopen_in_the_copy_of_the_input_s_error_fails_the_extend(raw):
     log.close()
 
 
+@pytest.mark.parametrize("hook_raises", [False, True], ids=["returns", "raises"])
+def test_f298_a_reopen_in_the_skip_warning_after_the_stream_s_error_drops_its_note(hook_raises):
+    """F-298, Codex's N1, 110.4's twin in the facade: under the deprecated insert_on_error=True extend() closes its
+    input after the C stream raised, and the skip warning's hook there closed and reopened the log. The stream's error,
+    or the hook's own in its place, came with the note of the 1,024 rows the closed log took, while the reopened log
+    held none. Now it comes with no note."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1500:
+                log.close()      # after the first commit: the stream raises "Timelog is closed" with its note
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning and log.closed:
+            log.reopen()
+            if hook_raises:
+                raise LookupError("the hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(LookupError if hook_raises else _timelog.TimelogError) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("route", ["rows_iter", "generator", "raw_generator", "objects_iter"])
 def test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check(route):
     """F-298 with F-327 (merge 2, owed item 15): the C parse checked each row against the min_ts floor as it was then.
