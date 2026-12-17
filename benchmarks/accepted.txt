@@ -4,3 +4,4 @@
 # REGRESSION. One line per benchmark. After signing, `ab.py --judge DIR/ab.json` judges a run again.
 # <benchmark> <F-id> <ceiling B/A> <owner sign-off>
 py_append F-173 1.10 owner-2026-10-26    # against v1.4.0 (D29 with CP4-C-8)
+count_sealed_ooo F-172 1.20 owner-2026-12-17   # against v1.4.0 (owner item 57 b.1; the release note says 10 to 20 % slower)
