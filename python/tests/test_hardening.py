@@ -1399,7 +1399,11 @@ _F295_SCRIPT = textwrap.dedent("""
              "extend()'s copy after a collection": (pre, True),
              "extend()'s sized input, failing from its objects' raise": (pre, True),
              "extend()'s skip warning hook, failing from its raise": (pre, True)}
-    wrong, late = [], []
+    # F-430 (Codex 112.10): the rows each "failing from" call stores whatever fails after its raise: the first chunk
+    # of the sized input, none in the log the hook reopened
+    exact = {"extend()'s sized input, failing from its objects' raise": 1024,
+             "extend()'s skip warning hook, failing from its raise": 0}
+    wrong, late, fired = [], [], []
     try:
         import numpy   # noqa: F401  (to_numpy imports it: here, not under the failure)
         nlog = Timelog(maintenance="disabled")
@@ -1418,6 +1422,7 @@ _F295_SCRIPT = textwrap.dedent("""
 
     def fail_here():   # an input's raise, for the calls that fail from there
         if arm:
+            fired.append(arm[0])   # before the failure is armed: the append allocates
             _testcapi.set_nomemory(arm[0], arm[0] + 1)
             arm.clear()
 
@@ -1434,6 +1439,7 @@ _F295_SCRIPT = textwrap.dedent("""
         del tuples
         hold = [[] for _ in range(300)]   # empties the list free list: a list it gives has its item pointer cleared
         err = None
+        fired.clear()
         # A collection empties the list free list on a free-threaded build: off here, so a call's only collection is
         # the one at_copy makes, at a fixed point (dur-s-1).
         gc.disable()
@@ -1465,6 +1471,8 @@ _F295_SCRIPT = textwrap.dedent("""
             if noted and noted != [f"extend(): {n} record(s) from this iterable were committed before this error; "
                                    "later records were not inserted"]:
                 why.append(f"{n} rows stored under {noted}")
+            if name in exact and (fired != [k] or n != exact[name]):
+                why.append(f"{n} rows stored, failure armed at the raise {fired}: want {exact[name]} and [{k}]")
             if why:
                 wrong.append([name, k, got, why])
             elif err is None and raises:
@@ -1499,7 +1507,8 @@ def test_f295_a_call_that_builds_a_list_survives_one_allocation_failure():
     raise of a sized input's objects after the first commit, and of N1's skip warning hook after its reopen, one
     allocation fails at a time: CPython 3.13 allocates the int it pushes for a handler at a raise or call past code
     unit 256, and when that fails it keeps the frames of the error's traceback, with the input they hold. extend()'s
-    except clause keeps its own under unit 256."""
+    except clause keeps its own under unit 256. F-430 (Codex 112.10): each of those two calls armed its failure at the
+    raise, and stored exactly the sized input's first chunk of 1,024 rows, or none in the log the hook reopened."""
     _need_set_nomemory()
     got = _child(_F295_SCRIPT)
     for name, seen in got["out"].items():
@@ -4226,6 +4235,8 @@ def test_f298_a_reopen_in_the_copy_of_the_input_s_error_fails_the_extend(raw):
         _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
     assert getattr(ei.value, "__notes__", None) is None
     assert (type(ei.value.__cause__), ei.value.__cause__.__cause__) == (Held, held[0])
+    assert ei.value.__cause__.__notes__ == [_NOTE.format(1024)]   # the noted copy (F-430, Codex 112.10)
+    assert (held[0].args, getattr(held[0], "__notes__", None)) == (("the input's own error",), None)   # unchanged
     assert (log.closed, len(log)) == (False, 0)
     log.close()
 
