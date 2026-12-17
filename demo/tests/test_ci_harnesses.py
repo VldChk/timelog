@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import io
 import itertools
 import json
@@ -38,6 +39,12 @@ import run_compat_baseline as compat  # noqa: E402
 LINUX = sys.platform == "linux"
 if LINUX:  # the matrix machinery uses fcntl, sched_getaffinity and process groups; CI also runs this file on Windows
     import validate_matrix as vm  # noqa: E402
+try:  # the package, where one is built: the soak test runs a program on it (F-426)
+    import timelog  # noqa: F401
+
+    BUILT = True
+except ImportError:
+    BUILT = False
 
 # The eight lines v1.4.0's rules did not flag (F-145, review verifier verify-drift).
 F145_SAMPLES = (
@@ -1957,20 +1964,26 @@ class SeededOracleStepTests(unittest.TestCase):
                           "oracle_fuzz_ops 1 1 4000", "oracle_fuzz_ops 9 1 4000", "oracle_fuzz_ops 9 3 4000 0 0 1"])
 
 
-def _durability():
-    """demo/ci/durability.py as a module. It imports the package at its top: where none is built (the ratchet's suite
-    ci), a stand-in gives it the names it reads there. No test here runs a program."""
-    try:
-        import timelog  # noqa: F401
-    except ImportError:
-        stub = type("Stub", (Exception,), {})
-        fake = types.SimpleNamespace(TL_TS_MAX=2**63 - 1, TL_TS_MIN=-2**63, Timelog=stub, TimelogBusyError=stub,
-                                     TimelogError=stub, _EXPORT_CHUNK=4096, _timelog=types.SimpleNamespace())
-        with mock.patch.dict(sys.modules, {"timelog": fake}):
-            import durability
+def _durability(platform: str | None = None):
+    """demo/ci/durability.py as a module, or with a platform a copy of it loaded as there, with that platform's own
+    SLICE_SKIP. It imports the package at its top: where none is built (the ratchet's suite ci), a stand-in gives it the
+    names it reads there. One test runs a program, where the package is built (BUILT)."""
+    stub = {}
+    if not BUILT:
+        cls = type("Stub", (Exception,), {})
+        stub["timelog"] = types.SimpleNamespace(TL_TS_MAX=2**63 - 1, TL_TS_MIN=-2**63, Timelog=cls,
+                                                TimelogBusyError=cls, TimelogError=cls, _EXPORT_CHUNK=4096,
+                                                _timelog=types.SimpleNamespace())
+    with mock.patch.dict(sys.modules, stub) if stub else contextlib.nullcontext():
+        import durability
+        if platform is None:
             return durability
-    import durability
-    return durability
+        # durability's imports are loaded already, on the real platform; its dataclass looks its module up by name
+        spec = importlib.util.spec_from_file_location(f"durability_{platform}", CI / "durability.py")
+        copy = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "platform", platform), mock.patch.dict(sys.modules, {spec.name: copy}):
+            spec.loader.exec_module(copy)
+        return copy
 
 
 class DurabilityHarnessTests(unittest.TestCase):
@@ -2024,6 +2037,99 @@ class DurabilityHarnessTests(unittest.TestCase):
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
                 self.assertEqual(drew.exception.args[0], [0, 2, 6] + [1, 5] * timers)
+
+    def test_f431_the_macos_ki_timer_skip_ends_at_100_programs(self) -> None:
+        # Codex 112.11: F-393 skips ki_timer's floor in a macOS run of fewer than 100 programs of the Release builds,
+        # interrupts and interrupts+threads, which the test above patches away. Against each platform's own table, with
+        # timers and no hooks and every floor met but ki_timer's: macOS passes 40 programs and fails 100, Linux fails
+        # 40, and a program whose readback is wrong fails all three.
+        wrong = ("FAILED durability:7:ooo:ki#3 - a KeyboardInterrupt left 1000 of 2048 rows stored, note 1024\n"
+                 "replay: python3 demo/ci/durability.py --seed 7 --modes interrupts\n")
+        for platform, count, low in (("darwin", 40, []), ("darwin", 100, ["ki_timer 0 < 5"]),
+                                     ("linux", 40, ["ki_timer 0 < 2"])):
+            dur = _durability(platform)
+            reach = {k: math.ceil(rate * count) for k, rate, _ in dur.FLOORS if k != "ki_timer"}
+            for modes, bad in itertools.product(({"interrupts"}, {"interrupts", "threads"}), (False, True)):
+
+                def child(cmd: list, bad: bool = bad, reach: dict = reach, **kw) -> subprocess.CompletedProcess:
+                    out = "".join(f"START {seed}\n" + (wrong if bad and seed == "7" else
+                                                         f"DONE {seed} {json.dumps(reach)}\n") for seed in cmd[5:])
+                    return subprocess.CompletedProcess(cmd, int(bad and "7" in cmd[5:]), out.encode())
+
+                a = argparse.Namespace(first=1, count=count, jobs=1, stop=False, floors=True, timeout=5)
+                said = io.StringIO()
+                with self.subTest(platform=platform, count=count, modes=sorted(modes), bad=bad):
+                    with (mock.patch.object(dur, "TIMERS", True), mock.patch.object(dur, "HOOKS", False),
+                          mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said)):
+                        rc = dur.batch(a, modes)
+                    if bad:
+                        self.assertEqual(rc, 1, said.getvalue())
+                        self.assertIn(wrong.splitlines()[0], said.getvalue())
+                    else:
+                        self.assertEqual(rc, int(bool(low)), said.getvalue())
+                        self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)",
+                                                    said.getvalue()), low)
+
+    @unittest.skipUnless(BUILT, "runs a soak program: needs the built package")
+    def test_f426_the_soak_fails_a_close_that_keeps_its_shared_payload(self) -> None:
+        # Codex 112.6: the soak's shared payload was a P(0) put in p.pays itself, with no weak reference and no
+        # refcount baseline, so a close that kept it passed. Made by pay("p") and dropped before the close, it is one
+        # more payload after_close() finds alive. Here one extra reference to it outlives the last close, after the
+        # last sample and fold. The plateau verdict, which a soak this short cannot judge fairly, is left out: the
+        # next test judges it.
+        dur = _durability()
+        close, kept = dur.Program.close, []
+
+        def keeping(p, s) -> None:   # the payload of the most live rows, a payload of the harness's: the shared one
+            k = max((k for k in s.L.live if k not in p.imm_pids), key=s.L.live.__getitem__)
+            kept.append(p.obj(k))
+            close(p, s)
+
+        with mock.patch.object(dur, "plateau", lambda c, samples: None):
+            dur.soak(11, total=130_000)   # passes: the shared payload dies with the close
+            with mock.patch.object(dur.Program, "close", keeping), self.assertRaises(dur.Loss) as e:
+                dur.soak(11, total=130_000)
+        self.assertEqual(str(e.exception),
+                         f"payload {kept[0].k} outlived the close of the last log that held it (a leak)")
+
+    def test_f433_the_soak_judges_only_the_measures_its_platform_provides(self) -> None:
+        # Codex 112.13: c_heap() read 0 without mallinfo2, sys.getallocatedblocks() reads 0 under PYTHONMALLOC=malloc
+        # (the matrix's ASan soak, where mallinfo2 reads 0 too: ASan's malloc stands in for glibc's), and a column of
+        # zeros passed as a plateau. A measure the platform lacks now reads None, counts as unmeasured and is judged by
+        # nothing; one it provides must read above 0.
+        dur = _durability()
+        for v in (dur.c_heap(), dur.blocks()):   # this platform's own, on every platform CI runs this file on
+            self.assertTrue(v is None or v > 0, v)
+        with mock.patch.object(dur.ctypes, "CDLL", lambda *a, **k: types.SimpleNamespace()):   # no mallinfo2
+            self.assertIsNone(dur.c_heap())
+        with mock.patch.object(sys, "getallocatedblocks", lambda: 0):
+            with mock.patch.dict(os.environ, {"PYTHONMALLOC": "malloc"}):
+                self.assertIsNone(dur.blocks())
+            with mock.patch.dict(os.environ, {"PYTHONMALLOC": "pymalloc"}):
+                self.assertEqual(dur.blocks(), 0)   # a count that does not work
+
+        def judge(col: int, value: object, last: object = None) -> dict:
+            """plateau() on six samples, flat but for column col: value, then last in the last third if given."""
+            samples = [[1 << 30, 500, 0, 300_000, 1 << 26] for _ in range(6)]   # resident, pages, retired, blocks, heap
+            for i, row in enumerate(samples):
+                row[col] = last if last is not None and i >= 4 else value
+            c = dur.Counter()
+            dur.plateau(c, samples)
+            return c
+
+        c = judge(2, 0)   # retired nodes drain to 0
+        self.assertEqual([k for k, v in c.items() if v],
+                         ["plateau_resident_bytes", "plateau_pages", "plateau_retired_nodes",
+                          "plateau_allocated_blocks", "plateau_C_heap_bytes", "plateau_checks"])
+        for col, what in ((3, "allocated blocks"), (4, "C heap bytes")):
+            key = what.replace(" ", "_")
+            with self.subTest(what=what):
+                c = judge(col, None)   # what the platform lacks: counted, judged by nothing
+                self.assertEqual((c["unmeasured_" + key], c["plateau_" + key], c["plateau_checks"]), (1, 0, 1))
+                with self.assertRaisesRegex(dur.Loss, f"{what} read 0 in the middle third"):
+                    judge(col, 0)
+                with self.assertRaisesRegex(dur.Loss, f"{what} 10000000 in the middle third, 20000000 in the last"):
+                    judge(col, 10_000_000, 20_000_000)   # a measure that ran still fails a growth
 
 
 if __name__ == "__main__":

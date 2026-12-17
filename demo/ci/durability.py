@@ -3313,32 +3313,80 @@ class MallInfo2(ctypes.Structure):   # glibc 2.33+
 
 
 def c_heap():
-    """Bytes glibc's malloc holds in use, 0 without mallinfo2: the engine's and the binding's C heap, beside what
-    CPython takes from malloc itself (little on a free-threaded build, whose allocator is mimalloc)."""
-    f = getattr(ctypes.CDLL(None), "mallinfo2", None)
+    """Bytes glibc's malloc holds in use: the engine's and the binding's C heap, beside what CPython takes from malloc
+    itself (little on a free-threaded build, whose allocator is mimalloc). None where glibc's malloc is not the
+    process's: no mallinfo2 (macOS, Windows, musl), or another malloc preloaded in its place, as ASan's, under which
+    mallinfo2 reads 0 (F-433)."""
+    lib = ctypes.CDLL(None) if os.name == "posix" else None
+    f = getattr(lib, "mallinfo2", None)
     if f is None:
-        return 0
+        return None
+    used, glibc = (ctypes.cast(x.malloc, ctypes.c_void_p).value for x in (lib, ctypes.CDLL("libc.so.6")))
+    if used != glibc:   # another malloc in its place
+        return None
     f.restype = MallInfo2
     m = f()
     return m.uordblks + m.hblkhd
 
 
+def blocks():
+    """CPython's allocated blocks: pymalloc's count, mimalloc's on a free-threaded build. None where objects come from
+    malloc, which counts none: PYTHONMALLOC=malloc (the matrix's ASan soak) or malloc_debug, or a build without
+    pymalloc, where it reads 0 (F-433)."""
+    n = sys.getallocatedblocks()
+    nocount = os.environ.get("PYTHONMALLOC") in ("malloc", "malloc_debug") or (
+        not FT and sysconfig.get_config_var("WITH_PYMALLOC") == 0)
+    return None if nocount and not n else n
+
+
+# The soak's measures: (what, share, slack, its reading of a store), the reading None where the platform has no such
+# measure. Resident bytes need Linux's /proc.
+MEASURES = (("resident bytes", .2, 16 << 20, lambda s: statm(1) if sys.platform == "linux" else None),
+            ("pages", .2, 64, lambda s: s.log.stats()["storage"]["pages_total"]),
+            ("retired nodes", .2, 4096, lambda s: s.log.retired_queue_len),
+            ("allocated blocks", .02, 4096, lambda s: blocks()), ("C heap bytes", .05, 2 << 20, lambda s: c_heap()))
+
+
+def plateau(c, samples):
+    """The soak's verdict on its samples, one column per MEASURES row: the last third may not top the middle third's
+    maximum by more than the share plus the slack. A column with a None, a measure this platform lacks, counts as
+    unmeasured_<what> and is judged by nothing. Each other counts as plateau_<what>, and its middle third, the baseline
+    the last is held to, must read above 0 but for retired nodes, which drain to 0: a measure the platform provides
+    that reads 0 does not work, and fails the program (F-433)."""
+    third, bad = len(samples) // 3, []
+    for i, (what, share, slack, _) in enumerate(MEASURES):
+        col, key = [x[i] for x in samples], what.replace(" ", "_")
+        if None in col:
+            c["unmeasured_" + key] += 1
+            continue
+        c["plateau_" + key] += 1
+        mid, last = max(col[third:2 * third]), max(col[2 * third:])
+        if not mid and what != "retired nodes":
+            bad.append(f"{what} read 0 in the middle third: the platform's measure does not work")
+        elif last > mid * (1 + share) + slack:
+            bad.append(f"{what} {mid} in the middle third, {last} in the last")
+    if bad:
+        raise Loss("did not plateau: " + "; ".join(bad))
+    c["plateau_checks"] += 1
+
+
 def soak(seed, total=2_000_000):
     """G8: millions of rows through a bounded live set, many compactions, a long reader on a shared payload now and
-    then. Five measures must plateau: the last third of the samples may not top the middle third's maximum by more than
-    a share plus a slack. Resident bytes (a fifth plus 16 MiB), pages (a fifth plus 64) and retired nodes (a fifth plus
-    4096) are coarse: resident bytes move only past some 100 bytes a row, and on a free-threaded build mimalloc keeps
-    freed memory resident a while. CPython's allocated blocks (a fiftieth plus 4096) are an early sign of payloads
-    kept; after_close() counts the payloads a closed log keeps exactly. glibc's bytes in use (a twentieth plus 2 MiB)
-    are the engine's and the binding's C heap, and the one measure that sees a C leak (ft-soak). Without a leak, the
-    blocks stay within about half a percent and the C heap within 1 MiB on 3.13 and 3.14t."""
+    then. Five measures must plateau (plateau()): the last third of the samples may not top the middle third's maximum
+    by more than a share plus a slack. Resident bytes (a fifth plus 16 MiB), pages (a fifth plus 64) and retired nodes
+    (a fifth plus 4096) are coarse: resident bytes move only past some 100 bytes a row, and on a free-threaded build
+    mimalloc keeps freed memory resident a while. CPython's allocated blocks (a fiftieth plus 4096) are an early sign of
+    payloads kept; after_close() counts the payloads a closed log keeps exactly, the shared one too (F-426). glibc's
+    bytes in use (a twentieth plus 2 MiB) are the engine's and the binding's C heap, and the one measure that sees a C
+    leak (ft-soak). Without a leak, the blocks stay within about half a percent and the C heap within 1 MiB on 3.13 and
+    3.14t. A measure the platform lacks is counted as unmeasured, not judged: under the matrix's ASan soak, with
+    PYTHONMALLOC=malloc, the blocks and the C heap (F-433)."""
     numpy()   # its lazy import, some 40,000 blocks once, comes before the first sample, never inside a third
     p = Program(seed)
     p.every_op, r = False, p.rng
     s = p.open({"maintenance": r.choice(("background", "disabled")), "busy_policy": "flush",
                 "memtable_max_bytes": 1 << 16, "target_page_bytes": r.choice((0, 256))})
-    cap, tick, samples, shared, reader = 100_000, 5000, [], P(0), None
-    p.pays[0] = shared
+    cap, tick, samples, shared, reader = 100_000, 5000, [], p.pay("p"), None   # its weakref is in p.pays (F-426)
     while p.c["rows"] < total:
         rows = [(t, shared if i % 97 == 0 else p.pay(r.choice(("p", "imm")))) for i, t in enumerate(p.tss(tick))]
         tl = array("q", [t for t, _ in rows])
@@ -3360,22 +3408,13 @@ def soak(seed, total=2_000_000):
             s.L.dead.clear()
             for k in [k for k, o in p.pays.items() if type(o) is weakref.ref and o() is None]:
                 del p.pays[k]
-            samples.append((statm(1), s.log.stats()["storage"]["pages_total"], s.log.retired_queue_len,
-                            sys.getallocatedblocks(), c_heap()))
+            samples.append([read(s) for *_, read in MEASURES])
         if n % 50 == 25:
             p.check()
     if reader is not None:
         reader.close()
-    third, bad = len(samples) // 3, []
-    for i, (what, share, slack) in enumerate((("resident bytes", .2, 16 << 20), ("pages", .2, 64),
-                                              ("retired nodes", .2, 4096), ("allocated blocks", .02, 4096),
-                                              ("C heap bytes", .05, 2 << 20))):
-        mid, last = max(x[i] for x in samples[third:2 * third]), max(x[i] for x in samples[2 * third:])
-        if last > mid * (1 + share) + slack:
-            bad.append(f"{what} {mid} in the middle third, {last} in the last")
-    if bad:
-        raise Loss("did not plateau: " + "; ".join(bad))
-    p.c["plateau_checks"] += 1
+    del shared   # the log's rows hold it alone: a close that keeps it fails after_close() (F-426)
+    plateau(p.c, samples)
     p.fold(s)
     p.check(fold=True)
     p.close(s)

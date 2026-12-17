@@ -529,14 +529,14 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
     """F-095 (CP6C-A-2): the drains that release a mass delete leave the payload table as it is (a drop is O(1)), and
     the next write shrinks it. bind-u9 shrank it inside the drop, under live_lock: one drain hold walked every entry of
     the old table, on whatever thread drained: a reader's exit, a write, close(). Counted with the test build's
-    Timelog._lock_stats() on one table of 2M payloads: its size across the drains (a rebuild fails there first), and
-    the drains' longest hold in CPU time against the next write's shrink, which walks that table, builds the new one
-    and frees the old, a munmap of about 84 MB. A drain hold looks up at most 4096 epochs: the shrink took 9x to 13x as
-    long here, as low as 5.3x under heavy load. So the line fails a drain that rebuilt or freed the table (near 1x);
-    a drain that only read every entry once came to 3x to 4x and passes, as it passed the comparison across sizes
-    before (F-392's verifier). Both holds use one table, so its size is the same on both sides. Compared across
-    sizes, a hosted runner held 4096 lookups 5.6x as long in a 1M table as in a 100k one, the larger out of its cache
-    (CI run 49055785122, F-392)."""
+    Timelog._lock_stats() on one table of 2M payloads: the drains' rebuilds, none (one at the same size too, F-432),
+    the next write's, one shrink, and the drains' longest hold in CPU time against that shrink, which walks the table,
+    builds the new one and frees the old, a munmap of about 84 MB. A drain hold looks up at most 4096 epochs: the
+    shrink took 9x to 13x as long here, as low as 5.3x under heavy load. So the line fails a drain that rebuilt or freed
+    the table (near 1x); a drain that only read every entry once came to 3x to 4x and passes, as it passed the
+    comparison across sizes before (F-392's verifier). Both holds use one table, so its size is the same on both sides.
+    Compared across sizes, a hosted runner held 4096 lookups 5.6x as long in a 1M table as in a 100k one, the larger
+    out of its cache (CI run 49055785122, F-392)."""
     _require_hooks(compat_runtime, free_threaded=False)
     import array
 
@@ -556,9 +556,13 @@ def test_f095_drains_of_a_mass_delete_hold_live_lock_no_longer_in_a_larger_table
         wr = log._lock_stats()
         log.close()
         assert left == 0 and st["live_lock"][0] >= n - n // 100, f"trigger not reached: {left} undrained, {st}"
-        assert st["live_cap"] == cap, f"a drain rebuilt the payload table under live_lock: {cap} -> {st['live_cap']}"
-        assert wr["live_cap"] < cap // 16, (f"the write after deleting 99 % of {n} payloads left the table at "
-                                            f"{wr['live_cap']} of {cap}")
+        # rebuilds: (tables replaced, of them shrinks, kept for a walker), counted since the reset; one at the same
+        # capacity passes a comparison of sizes (F-432)
+        assert st["rebuilds"][0] == 0, (f"a drain rebuilt the payload table under live_lock {st['rebuilds'][0]} "
+                                        f"time(s): {cap} -> {st['live_cap']} slots")
+        assert wr["rebuilds"][:2] == (1, 1) and wr["live_cap"] < cap // 16, (
+            f"the write after deleting 99 % of {n} payloads rebuilt the table {wr['rebuilds'][0]} time(s), "
+            f"{wr['rebuilds'][1]} of them shrinks, and left it at {wr['live_cap']} of {cap} slots")
         return st["live_lock"][1], wr["live_lock"][1]
 
     # The shortest of 3 runs each: other processes' memory traffic now and then stretches one 4096-lookup hold (see the
