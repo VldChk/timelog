@@ -40,7 +40,7 @@ LINUX = sys.platform == "linux"
 if LINUX:  # the matrix machinery uses fcntl, sched_getaffinity and process groups; CI also runs this file on Windows
     import validate_matrix as vm  # noqa: E402
 try:  # the package, where one is built: the soak test runs a program on it (F-426)
-    import timelog  # noqa: E402, F401
+    import timelog  # noqa: F401
 
     BUILT = True
 except ImportError:
@@ -2051,7 +2051,7 @@ class DurabilityHarnessTests(unittest.TestCase):
             reach = {k: math.ceil(rate * count) for k, rate, _ in dur.FLOORS if k != "ki_timer"}
             for modes, bad in itertools.product(({"interrupts"}, {"interrupts", "threads"}), (False, True)):
 
-                def child(cmd: list, bad: bool = bad, **kw) -> subprocess.CompletedProcess:
+                def child(cmd: list, bad: bool = bad, reach: dict = reach, **kw) -> subprocess.CompletedProcess:
                     out = "".join(f"START {seed}\n" + (wrong if bad and seed == "7" else
                                                          f"DONE {seed} {json.dumps(reach)}\n") for seed in cmd[5:])
                     return subprocess.CompletedProcess(cmd, int(bad and "7" in cmd[5:]), out.encode())
