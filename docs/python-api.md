@@ -55,7 +55,15 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   closed log; the reopened log holds none of them. Any other error that stops it after such a reopen, before its
   next commit, such as one of its input, comes with no note, as the open log holds none of its rows. A close with
   no reopen after its first commit and before its last, by its input or by another thread, raises the plain
-  `TimelogError` "Timelog is closed", with the note of the rows committed: those rows went with the closed log. A
+  `TimelogError` "Timelog is closed", with the note of the rows committed: those rows went with the closed log; so
+  does any other error after such a close. An `extend()` that raises checks once more after it closes its input: a
+  reopen after the error took the note of the rows committed, or said "All records were committed" or "Timelog is
+  closed", by the code that close runs (such as a warning hook), a `sys.monitoring` callback, a signal handler or
+  another thread, makes that false, so the error gives way to the rule's `TimelogError`, raised from it; a stop
+  that is not an `Exception`, such as `KeyboardInterrupt` or `SystemExit`, comes itself, with no note. An error
+  that the input's close raises in place of the call's takes the call's note only when the log was
+  not reopened since the first commit. That check is the last, as the one at its input's end is for a call that
+  returns: a close or reopen after it, such as a signal handler's as the error leaves `extend()`, is not seen. A
   reopen with another `min_ts` before the first commit stores nothing and raises `TimelogError` too. `extend()`
   reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of the timestamps: a reopen
   from one of those has every row checked against the new floor.

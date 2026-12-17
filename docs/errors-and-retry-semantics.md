@@ -154,7 +154,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
   `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes. The copy and that
   `TimelogError` also have a `__cause__`, so a traceback or `logging.exception` prints the cause and not this
-  `__context__`: read the attribute.
+  `__context__`: read the attribute. When the copy also closed and reopened the log, the note would count rows that
+  went with the closed log: such a stop comes with no note, and any other error that comes gives way to the
+  lifecycle rule's `TimelogError`, raised from it (`docs/python-api.md`, Threads).
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.
