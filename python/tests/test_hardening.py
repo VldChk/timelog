@@ -18,6 +18,7 @@ Regression tests for review findings follow the same idea (``test_fNNN_*``).
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import copy
 import copyreg
 import dataclasses
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import sysconfig
 import textwrap
+import threading
 
 import pytest
 
@@ -4233,7 +4235,8 @@ def test_f298_a_reopen_in_the_skip_warning_after_the_stream_s_error_drops_its_no
     """F-298, Codex's N1, 110.4's twin in the facade: under the deprecated insert_on_error=True extend() closes its
     input after the C stream raised, and the skip warning's hook there closed and reopened the log. The stream's error,
     or the hook's own in its place, came with the note of the 1,024 rows the closed log took, while the reopened log
-    held none. Now it comes with no note."""
+    held none. Now the hook's error comes with no note, and the stream's "Timelog is closed", false on the open log,
+    gives way to the lifecycle rule's TimelogError (F-424)."""
     import warnings
 
     log = Timelog(maintenance="disabled")
@@ -4262,6 +4265,7 @@ def test_f298_a_reopen_in_the_skip_warning_after_the_stream_s_error_drops_its_no
     finally:
         warnings.showwarning = shown
     assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    assert hook_raises or re.match(_F298_REOPENED.format(1024), str(ei.value)), str(ei.value)
     assert (log.closed, len(log)) == (False, 0)
     log.close()
 
@@ -4361,6 +4365,373 @@ def test_f298_a_reopen_s_higher_floor_meets_the_commit_check_not_a_row_check(rou
     assert getattr(ei.value, "__notes__", None) is None
     assert (log.closed, log.min_ts_floor, len(log)) == (False, floor, 0)
     log.close()
+
+
+_F298_REOPENED = ("^extend\\(\\): the log was closed and reopened during this call, which " + _F298_RULE + " of the log: "
+                  "the {} record\\(s\\) this call stored went with the closed log, and the reopened log holds none of "
+                  "this call's records$")
+
+
+@contextlib.contextmanager
+def _as_extend_takes(kind, act):
+    """act() once, as Timelog.extend's except clause takes an exception of type kind: sys.monitoring's
+    EXCEPTION_HANDLED event, which CPython raises before the clause's first instruction, after the C stream's last
+    check (Codex 112.1). A signal handler or another thread can run there too. Yields the list of act()'s results."""
+    mon = sys.monitoring
+    tool = next((t for t in (3, 4, 2, 0, 5) if mon.get_tool(t) is None), None)
+    if tool is None:
+        pytest.skip("every sys.monitoring tool id is taken")
+    mon.use_tool_id(tool, "test_hardening")
+    ran, me = [], threading.get_ident()   # the event is the process's, never one code object's
+
+    def handled(code, offset, exc):
+        if code is Timelog.extend.__code__ and type(exc) is kind and threading.get_ident() == me and not ran:
+            ran.append(act())
+
+    mon.register_callback(tool, mon.events.EXCEPTION_HANDLED, handled)
+    mon.set_events(tool, mon.events.EXCEPTION_HANDLED)
+    try:
+        yield ran
+    finally:
+        mon.set_events(tool, 0)
+        mon.register_callback(tool, mon.events.EXCEPTION_HANDLED, None)
+        mon.free_tool_id(tool)
+
+
+class _GenError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("act", ["reopen", "close"])
+@pytest.mark.parametrize("shape", ["generator", "sized"])
+def test_f423_a_reopen_as_extend_takes_its_input_s_error_fails_the_extend(shape, act):
+    """F-423, Codex 112.1: the C stream's last check of a reopen ran before it returned, and the facade read its own
+    baseline in its except clause, after code that runs between the two: a sys.monitoring EXCEPTION_HANDLED callback,
+    as here, a signal handler or another thread. One that closed and reopened the log there and returned left the
+    input's error the note of the 1,024 rows the closed log took, with the reopened log empty; an input that is not a
+    generator, such as a sized two-argument one, had no check there at all. Now extend() raises TimelogError that names
+    the rule, raised from the noted error. A close alone there keeps the error and its note: the rows went with the
+    closed log, and the log reads closed."""
+    log = Timelog(maintenance="disabled")
+
+    def change():
+        stored = len(log)
+        log.close()
+        if act == "reopen":
+            log.reopen()
+        return stored
+
+    def gen():
+        yield from ((i, None) for i in range(1100))
+        raise _GenError("the source went away")
+
+    class Objects:   # sized: the facade checks the timestamps, and the C stream reads these through a zip
+        def __len__(self):
+            return 1500
+
+        def __iter__(self):
+            yield from [None] * 1100
+            raise _GenError("the source went away")
+
+    with _as_extend_takes(_GenError, change) as ran, pytest.raises(Exception) as ei:   # its class asserted below
+        log.extend(gen()) if shape == "generator" else log.extend(range(1500), Objects())
+    assert ran == [1024], "the callback did not run once the C stream had stored the first chunk"
+    if act == "close":
+        assert (type(ei.value), ei.value.__notes__, log.closed) == (_GenError, [_NOTE.format(1024)], True)
+        return
+    assert re.match(_F298_REOPENED.format(1024), str(ei.value)), f"{type(ei.value).__name__}: {ei.value}"
+    assert not getattr(ei.value, "__notes__", None)
+    assert (type(ei.value.__cause__), ei.value.__cause__.__notes__) == (_GenError, [_NOTE.format(1024)])
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+def test_f423_a_reopen_as_extend_takes_the_stream_s_busy_error_fails_the_extend():
+    """F-423: the C stream raises its TimelogBusyError, "All records were committed", after its last check. A close
+    and reopen as extend() took it, by a sys.monitoring callback as here, a signal handler or another thread, left it
+    standing with the reopened log empty: a caller that never retries a busy error lost every row. Now extend() raises
+    TimelogError that names the rule, raised from it."""
+    log = Timelog(maintenance="disabled", busy_policy="raise", memtable_max_bytes=256, sealed_max_runs=1)
+
+    def change():
+        stored = len(log)
+        log.close()
+        log.reopen()
+        return stored
+
+    with _as_extend_takes(_timelog.TimelogBusyError, change) as ran, \
+            pytest.raises(_timelog.TimelogError) as ei:
+        log.extend((i, None) for i in range(3000))
+    assert ran == [3000], "the stream raised no busy error"
+    assert re.match(_F298_REOPENED.format(3000), str(ei.value)), f"{type(ei.value).__name__}: {ei.value}"
+    assert type(ei.value.__cause__) is _timelog.TimelogBusyError
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("hook_raises", [False, True], ids=["returns", "raises"])
+def test_f423_a_reopen_cut_short_after_its_open_fails_the_extend(hook_raises):
+    """F-423, Codex 112.4: the facade told a reopen by the options object each open replaces, but a reopen cut short
+    after the native open, as a signal handler's exception there cuts it, leaves the log open on the new engine with
+    the old options object. N1's skip-warning hook that so reopened the log the input had closed after the first
+    commit, caught the exception and returned left the stream's "Timelog is closed" the note of the 1,024 rows the
+    closed log took, the reopened log empty; a hook that then raised its own error had that error take the note. The
+    facade compares the count of opens of the C stream's first commit now: TimelogError that names the rule, raised
+    from the noted error, or the hook's error with no note."""
+    import inspect
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+    src, first = inspect.getsourcelines(Timelog._open)
+    line = first + next(i for i, s in enumerate(src) if "self._mostly_ordered_default = mostly_ordered_default" in s)
+    cut = []
+
+    def local(frame, event, arg):
+        if event == "line" and frame.f_lineno == line:
+            cut.append(line)
+            raise TimeoutError("a signal handler's exception after the open")
+        return local
+
+    def tracer(frame, event, arg):
+        return local if frame.f_code is Timelog._open.__code__ else None
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1500:
+                log.close()      # after the first commit: the stream raises "Timelog is closed" with its note
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning and log.closed:
+            options, traced = log._options, sys.gettrace()
+            sys.settrace(tracer)
+            try:
+                log.reopen()
+            except TimeoutError:
+                pass
+            finally:
+                sys.settrace(traced)
+            assert (cut, log.closed, log._options is options) == ([line], False, True), "the open was not cut short"
+            if hook_raises:
+                raise LookupError("the hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(LookupError if hook_raises else _timelog.TimelogError) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert cut == [line], "the hook did not run"
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    if not hook_raises:
+        assert re.match(_F298_REOPENED.format(1024), str(ei.value)), str(ei.value)
+        assert (str(ei.value.__cause__), ei.value.__cause__.__notes__) == ("Timelog is closed", [_NOTE.format(1024)])
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+def test_f423_a_reopen_as_the_note_is_read_leaves_no_note_the_log_does_not_hold():
+    """F-423, Codex 112.5: _renote read the C stream's note off the stream's error, which can run code, such as a
+    __dict__ key hashed as "__notes__" whose __eq__ runs, before it read the count of opens. N1's skip-warning hook that
+    raised its own error, while such a key on the stream's error closed and reopened the log as the note was read, had
+    that error take the note of the 1,024 rows the closed log took, the reopened log empty. The note comes from the C
+    stream's count now, which no code of the error's type reads, against the count of opens of its first commit: the
+    hook's error carries no note the open log does not hold."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")   # no time_unit: the time-unit warning is armed
+    armed, compared = [], []
+
+    class Key:   # equal to nothing, hashed as "__notes__": a lookup of that name in the dict that holds it compares it
+        def __hash__(self):
+            return hash("__notes__")
+
+        def __eq__(self, other):
+            if armed and other == "__notes__":
+                armed.clear()
+                compared.append(len(log))
+                log.close()
+                log.reopen()
+            return False
+
+    class Held(Exception):
+        def __copy__(self):
+            c = Held(*self.args)
+            vars(c)[Key()] = None
+            return c
+
+    held = Held("the time-unit hook's own error")   # other code holds it: extend() copies it to note it
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(1500):
+            yield (10**15 if i == 1100 else i, None)   # the time-unit warning, after the first commit
+
+    def show(message, category, *args, **kwargs):
+        if category is UserWarning:
+            raise held
+        if category is RuntimeWarning:
+            armed.append(True)
+            raise LookupError("the skip hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", UserWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(LookupError) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+        armed.clear()
+    stored = 0 if log.closed else len(log)
+    assert (getattr(ei.value, "__notes__", None) or None) == ([_NOTE.format(stored)] if stored else None), \
+        f"the open log holds {stored} rows; the key reopened it at {compared}"
+    log.close()
+
+
+@pytest.mark.parametrize("hook_raises", [False, True], ids=["returns", "raises"])
+@pytest.mark.parametrize("at", [1500, 10], ids=["after_the_first_commit", "before_it"])
+def test_f424_a_reopen_in_the_input_s_close_after_the_stream_found_the_log_closed_fails_the_extend(at, hook_raises):
+    """F-424, Codex 112.3: the input closed the log, so the C stream raised "Timelog is closed", with the note of the
+    1,024 rows of its first commit when that came first, and a skip-warning hook reopened the log when extend() closed
+    its input. The caller got "Timelog is closed" with no note on an open, empty log, where the docs promise the
+    lifecycle rule's TimelogError and the count. Now that error comes, raised from the stream's; a hook that raises its
+    own error after the reopen has it come, with no note."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+    committed = 1024 if at > 1024 else 0
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == at:
+                log.close()      # the stream's next commit finds the log closed
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning and log.closed:
+            log.reopen()
+            if hook_raises:
+                raise LookupError("the hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(LookupError if hook_raises else _timelog.TimelogError) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows the reopened log does not hold"
+    if not hook_raises:
+        assert re.match(_F298_REOPENED.format(committed), str(ei.value)), str(ei.value)
+        cause = ei.value.__cause__
+        assert (str(cause), getattr(cause, "__notes__", None)) == (
+            "Timelog is closed", [_NOTE.format(committed)] if committed else None)
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_f425_a_stop_that_the_copy_raises_after_its_reopen_comes_itself(stop, raw):
+    """F-425, Codex 112.2: after extend()'s first commit its input raised an error that other code holds, and the
+    class's __copy__, which extend() runs to add its note, closed and reopened the log and raised a KeyboardInterrupt or
+    SystemExit. That stop came as the __cause__ of the lifecycle rule's TimelogError, which an `except Exception` takes,
+    where the docs say such a stop comes in the error's place. It comes itself now, with no note, the input's error its
+    __context__. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    log = Timelog(maintenance="disabled")
+    held = []
+
+    class Held(Exception):
+        def __copy__(self):
+            log.close()
+            log.reopen()
+            raise stop("the copy's stop")
+
+    def rows():
+        for i in range(1500):
+            if i == 1200:
+                held.append(Held("the input's own error"))   # other code holds it: extend() copies it
+                raise held[0]
+            yield (i, None)
+
+    with pytest.raises(stop) as ei:
+        _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    assert (str(ei.value), getattr(ei.value, "__notes__", None) or None) == ("the copy's stop", None)
+    assert ei.value.__context__ is held[0]
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("case", ["same_floor_reopen_at_row_10", "no_reopen", "held_error"])
+def test_f423_an_error_with_no_reopen_since_the_first_commit_keeps_its_note(case, raw):
+    """F-423, no false positive: extend() raises the lifecycle rule's error only for a reopen after its first commit. A
+    reopen with the same floor before it is allowed, and the rows go into the reopened log: an input that does it at
+    row 10 and raises at row 1,200 has its error carry the note of the 1,024 rows the open log holds, through the
+    facade and the raw extend(); so does an error with no reopen at all, and one that other code holds comes as a copy
+    with the note, the original unchanged. 3.13t makes no copy."""
+    if case == "held_error" and sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    log = Timelog(maintenance="disabled")
+    held = [_GenError("the source went away")]   # other code holds it
+
+    def rows():
+        for i in range(1500):
+            if i == 10 and case == "same_floor_reopen_at_row_10":
+                log.close()
+                log.reopen()
+            if i == 1200:
+                raise held[0] if case == "held_error" else _GenError("the source went away")
+            yield (i, None)
+
+    with pytest.raises(_GenError) as ei:
+        _timelog.Timelog.extend(log, rows()) if raw else log.extend(rows())
+    assert (ei.value.__notes__, log.closed, len(log)) == ([_NOTE.format(1024)], False, 1024)
+    assert (ei.value is held[0], getattr(held[0], "__notes__", None)) == (False, None)
+    log.close()
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("at", [1500, 10], ids=["after_the_first_commit", "before_it"])
+def test_f424_a_close_with_no_reopen_keeps_timelog_is_closed_and_its_note(at, raw):
+    """F-424, no false positive: the input closes the log and nothing reopens it, while the facade's input close warns
+    of a skipped row. "Timelog is closed" stands, with the note of the 1,024 rows that went with the closed log when
+    the first commit came before the close, and with none when it did not."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+
+    def rows():
+        yield (1.5, None)        # skipped under the facade, and warned when extend() closes its input
+        for i in range(3000):
+            if i == at:
+                log.close()
+            yield (i, None)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(_timelog.TimelogError) as ei:
+            _timelog.Timelog.extend(log, (r for r in rows() if r[0] != 1.5)) if raw else \
+                log.extend(rows(), insert_on_error=True)
+    assert (str(ei.value), getattr(ei.value, "__notes__", None) or None) == (
+        "Timelog is closed", [_NOTE.format(1024)] if at > 1024 else None)
+    assert log.closed
 
 
 class _SaysLen:
