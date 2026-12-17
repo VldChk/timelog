@@ -939,8 +939,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   log. One whose log was closed after its last commit returned normally too. Now it raises `TimelogError` that names
   the lifecycle rule and the rows that went with the closed log. Another error after such a reopen, such as one of
   its input, carried the note of the rows that went with the closed log; now it comes with no note. A reopen with
-  another `min_ts` before the first commit, or during the check of a sized input, stored rows below the new floor;
-  now it stores nothing and raises (F-298).
+  another `min_ts` after `extend()` read the input's floor and before the first commit, or during the check of a
+  sized input, stored rows below the new floor; now it stores nothing and raises. One before the floor is read, from
+  `mostly_ordered` or the first `len()`, has every row checked against the new floor (F-298, F-427).
 - An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
   signal handler or another thread, raised that error with the note of the rows that went with the closed log, or
   as `TimelogBusyError` "All records were committed", with the reopened log empty; it checked only the close of a
