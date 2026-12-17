@@ -38,6 +38,12 @@ import run_compat_baseline as compat  # noqa: E402
 LINUX = sys.platform == "linux"
 if LINUX:  # the matrix machinery uses fcntl, sched_getaffinity and process groups; CI also runs this file on Windows
     import validate_matrix as vm  # noqa: E402
+try:  # the package, where one is built: the soak test runs a program on it (F-426)
+    import timelog  # noqa: E402, F401
+
+    BUILT = True
+except ImportError:
+    BUILT = False
 
 # The eight lines v1.4.0's rules did not flag (F-145, review verifier verify-drift).
 F145_SAMPLES = (
@@ -1959,18 +1965,16 @@ class SeededOracleStepTests(unittest.TestCase):
 
 def _durability():
     """demo/ci/durability.py as a module. It imports the package at its top: where none is built (the ratchet's suite
-    ci), a stand-in gives it the names it reads there. No test here runs a program."""
-    try:
-        import timelog  # noqa: F401
-    except ImportError:
-        stub = type("Stub", (Exception,), {})
-        fake = types.SimpleNamespace(TL_TS_MAX=2**63 - 1, TL_TS_MIN=-2**63, Timelog=stub, TimelogBusyError=stub,
-                                     TimelogError=stub, _EXPORT_CHUNK=4096, _timelog=types.SimpleNamespace())
-        with mock.patch.dict(sys.modules, {"timelog": fake}):
-            import durability
-            return durability
-    import durability
-    return durability
+    ci), a stand-in gives it the names it reads there. One test runs a program, where the package is built (BUILT)."""
+    stub = {}
+    if not BUILT:
+        cls = type("Stub", (Exception,), {})
+        stub["timelog"] = types.SimpleNamespace(TL_TS_MAX=2**63 - 1, TL_TS_MIN=-2**63, Timelog=cls,
+                                                TimelogBusyError=cls, TimelogError=cls, _EXPORT_CHUNK=4096,
+                                                _timelog=types.SimpleNamespace())
+    with mock.patch.dict(sys.modules, stub) if stub else contextlib.nullcontext():
+        import durability
+        return durability
 
 
 class DurabilityHarnessTests(unittest.TestCase):
@@ -2024,6 +2028,28 @@ class DurabilityHarnessTests(unittest.TestCase):
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
                 self.assertEqual(drew.exception.args[0], [0, 2, 6] + [1, 5] * timers)
+
+    @unittest.skipUnless(BUILT, "runs a soak program: needs the built package")
+    def test_f426_the_soak_fails_a_close_that_keeps_its_shared_payload(self) -> None:
+        # Codex 112.6: the soak's shared payload was a P(0) put in p.pays itself, with no weak reference and no
+        # refcount baseline, so a close that kept it passed. Made by pay("p") and dropped before the close, it is one
+        # more payload after_close() finds alive. Here one extra reference to it outlives the last close, after the
+        # last sample and fold. The plateau verdict, which a soak this short cannot judge fairly, is left out: the
+        # next test judges it.
+        dur = _durability()
+        close, kept = dur.Program.close, []
+
+        def keeping(p, s) -> None:   # the payload of the most live rows, a payload of the harness's: the shared one
+            k = max((k for k in s.L.live if k not in p.imm_pids), key=s.L.live.__getitem__)
+            kept.append(p.obj(k))
+            close(p, s)
+
+        with mock.patch.object(dur, "plateau", lambda c, samples: None):
+            dur.soak(11, total=130_000)   # passes: the shared payload dies with the close
+            with mock.patch.object(dur.Program, "close", keeping), self.assertRaises(dur.Loss) as e:
+                dur.soak(11, total=130_000)
+        self.assertEqual(str(e.exception),
+                         f"payload {kept[0].k} outlived the close of the last log that held it (a leak)")
 
     def test_f433_the_soak_judges_only_the_measures_its_platform_provides(self) -> None:
         # Codex 112.13: c_heap() read 0 without mallinfo2, sys.getallocatedblocks() reads 0 under PYTHONMALLOC=malloc

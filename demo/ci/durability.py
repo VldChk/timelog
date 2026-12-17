@@ -3376,18 +3376,17 @@ def soak(seed, total=2_000_000):
     by more than a share plus a slack. Resident bytes (a fifth plus 16 MiB), pages (a fifth plus 64) and retired nodes
     (a fifth plus 4096) are coarse: resident bytes move only past some 100 bytes a row, and on a free-threaded build
     mimalloc keeps freed memory resident a while. CPython's allocated blocks (a fiftieth plus 4096) are an early sign of
-    payloads kept; after_close() counts the payloads a closed log keeps exactly. glibc's bytes in use (a twentieth plus
-    2 MiB) are the engine's and the binding's C heap, and the one measure that sees a C leak (ft-soak). Without a leak,
-    the blocks stay within about half a percent and the C heap within 1 MiB on 3.13 and 3.14t. A measure the platform
-    lacks is counted as unmeasured, not judged: under the matrix's ASan soak, with PYTHONMALLOC=malloc, the blocks and
-    the C heap (F-433)."""
+    payloads kept; after_close() counts the payloads a closed log keeps exactly, the shared one too (F-426). glibc's
+    bytes in use (a twentieth plus 2 MiB) are the engine's and the binding's C heap, and the one measure that sees a C
+    leak (ft-soak). Without a leak, the blocks stay within about half a percent and the C heap within 1 MiB on 3.13 and
+    3.14t. A measure the platform lacks is counted as unmeasured, not judged: under the matrix's ASan soak, with
+    PYTHONMALLOC=malloc, the blocks and the C heap (F-433)."""
     numpy()   # its lazy import, some 40,000 blocks once, comes before the first sample, never inside a third
     p = Program(seed)
     p.every_op, r = False, p.rng
     s = p.open({"maintenance": r.choice(("background", "disabled")), "busy_policy": "flush",
                 "memtable_max_bytes": 1 << 16, "target_page_bytes": r.choice((0, 256))})
-    cap, tick, samples, shared, reader = 100_000, 5000, [], P(0), None
-    p.pays[0] = shared
+    cap, tick, samples, shared, reader = 100_000, 5000, [], p.pay("p"), None   # its weakref is in p.pays (F-426)
     while p.c["rows"] < total:
         rows = [(t, shared if i % 97 == 0 else p.pay(r.choice(("p", "imm")))) for i, t in enumerate(p.tss(tick))]
         tl = array("q", [t for t, _ in rows])
@@ -3414,6 +3413,7 @@ def soak(seed, total=2_000_000):
             p.check()
     if reader is not None:
         reader.close()
+    del shared   # the log's rows hold it alone: a close that keeps it fails after_close() (F-426)
     plateau(p.c, samples)
     p.fold(s)
     p.check(fold=True)
