@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import io
 import itertools
 import json
@@ -1963,9 +1964,10 @@ class SeededOracleStepTests(unittest.TestCase):
                           "oracle_fuzz_ops 1 1 4000", "oracle_fuzz_ops 9 1 4000", "oracle_fuzz_ops 9 3 4000 0 0 1"])
 
 
-def _durability():
-    """demo/ci/durability.py as a module. It imports the package at its top: where none is built (the ratchet's suite
-    ci), a stand-in gives it the names it reads there. One test runs a program, where the package is built (BUILT)."""
+def _durability(platform: str | None = None):
+    """demo/ci/durability.py as a module, or with a platform a copy of it loaded as there, with that platform's own
+    SLICE_SKIP. It imports the package at its top: where none is built (the ratchet's suite ci), a stand-in gives it the
+    names it reads there. One test runs a program, where the package is built (BUILT)."""
     stub = {}
     if not BUILT:
         cls = type("Stub", (Exception,), {})
@@ -1974,7 +1976,14 @@ def _durability():
                                                 _timelog=types.SimpleNamespace())
     with mock.patch.dict(sys.modules, stub) if stub else contextlib.nullcontext():
         import durability
-        return durability
+        if platform is None:
+            return durability
+        # durability's imports are loaded already, on the real platform; its dataclass looks its module up by name
+        spec = importlib.util.spec_from_file_location(f"durability_{platform}", CI / "durability.py")
+        copy = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "platform", platform), mock.patch.dict(sys.modules, {spec.name: copy}):
+            spec.loader.exec_module(copy)
+        return copy
 
 
 class DurabilityHarnessTests(unittest.TestCase):
@@ -2028,6 +2037,38 @@ class DurabilityHarnessTests(unittest.TestCase):
                 with self.assertRaises(Drawn) as drew:   # p_ki's first draw: the cases this build and platform can run
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
                 self.assertEqual(drew.exception.args[0], [0, 2, 6] + [1, 5] * timers)
+
+    def test_f431_the_macos_ki_timer_skip_ends_at_100_programs(self) -> None:
+        # Codex 112.11: F-393 skips ki_timer's floor in a macOS run of fewer than 100 programs of the Release builds,
+        # interrupts and interrupts+threads, which the test above patches away. Against each platform's own table, with
+        # timers and no hooks and every floor met but ki_timer's: macOS passes 40 programs and fails 100, Linux fails
+        # 40, and a program whose readback is wrong fails all three.
+        wrong = ("FAILED durability:7:ooo:ki#3 - a KeyboardInterrupt left 1000 of 2048 rows stored, note 1024\n"
+                 "replay: python3 demo/ci/durability.py --seed 7 --modes interrupts\n")
+        for platform, count, low in (("darwin", 40, []), ("darwin", 100, ["ki_timer 0 < 5"]),
+                                     ("linux", 40, ["ki_timer 0 < 2"])):
+            dur = _durability(platform)
+            reach = {k: math.ceil(rate * count) for k, rate, _ in dur.FLOORS if k != "ki_timer"}
+            for modes, bad in itertools.product(({"interrupts"}, {"interrupts", "threads"}), (False, True)):
+
+                def child(cmd: list, bad: bool = bad, **kw) -> subprocess.CompletedProcess:
+                    out = "".join(f"START {seed}\n" + (wrong if bad and seed == "7" else
+                                                         f"DONE {seed} {json.dumps(reach)}\n") for seed in cmd[5:])
+                    return subprocess.CompletedProcess(cmd, int(bad and "7" in cmd[5:]), out.encode())
+
+                a = argparse.Namespace(first=1, count=count, jobs=1, stop=False, floors=True, timeout=5)
+                said = io.StringIO()
+                with self.subTest(platform=platform, count=count, modes=sorted(modes), bad=bad):
+                    with (mock.patch.object(dur, "TIMERS", True), mock.patch.object(dur, "HOOKS", False),
+                          mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said)):
+                        rc = dur.batch(a, modes)
+                    if bad:
+                        self.assertEqual(rc, 1, said.getvalue())
+                        self.assertIn(wrong.splitlines()[0], said.getvalue())
+                    else:
+                        self.assertEqual(rc, int(bool(low)), said.getvalue())
+                        self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)",
+                                                    said.getvalue()), low)
 
     @unittest.skipUnless(BUILT, "runs a soak program: needs the built package")
     def test_f426_the_soak_fails_a_close_that_keeps_its_shared_payload(self) -> None:
