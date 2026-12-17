@@ -4677,6 +4677,20 @@ def test_f425_a_stop_that_the_copy_raises_after_its_reopen_comes_itself(stop, ra
     log.close()
 
 
+@pytest.mark.parametrize("form", [list, tuple])
+def test_f428_the_raw_extend_of_a_list_whose_drain_reopens_the_log_fails(form):
+    """F-428, Codex 112.8: the raw extend() of a list or tuple, one engine batch, checked for a reopen at its commit
+    only. A payload's __del__ in its drain after the commit that closed and reopened the log had it return normally
+    with the reopened log empty. It checks after the drain and the release of its rows now, as the stream does at its
+    input's end: TimelogError that names the rule and the 1,500 rows that went with the closed log."""
+    log, rows, committed = _f298_log("drain", "reopen")
+    with pytest.raises(_timelog.TimelogError, match=_F298_REOPENED.format(committed)) as ei:
+        _timelog.Timelog.extend(log, form(rows))
+    assert not getattr(ei.value, "__notes__", None)
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
 @pytest.mark.parametrize("case", ["same_floor_reopen_at_row_10", "no_reopen", "held_error"])
 def test_f423_an_error_with_no_reopen_since_the_first_commit_keeps_its_note(case, raw):

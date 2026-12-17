@@ -3046,6 +3046,11 @@ tl_py_extend(PyTimelog* self, PyObject* iterable, int mostly_ordered, PyObject* 
             if (rc < 0) {
                 return NULL;
             }
+            /* F-428: as the stream's end, a payload's __del__ in the drain or the tuple's release closed the log */
+            if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
+                atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
+                return tl_py_raise_closed_under_extend(self, (size_t)n);
+            }
             Py_RETURN_NONE;
         }
 
