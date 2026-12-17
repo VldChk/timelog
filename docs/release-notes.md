@@ -952,9 +952,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   stream's error, or the hook's own, kept the note. Now the check compares the count of opens of the stream's first
   commit, which the C stream hands over, and the hook's error takes its note from that count, so no code of the
   error's runs before it (F-423).
-- An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook
-  reopened the log as `extend()` closed the input, raised "Timelog is closed" on an open, empty log. Now it raises
-  the lifecycle rule's `TimelogError`, raised from it (F-424).
+- An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
+  payload's `__del__` reopened the log as `extend()` closed the input or released the rows it had not stored, raised
+  "Timelog is closed" on an open, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from it
+  (F-424).
 - A `KeyboardInterrupt` or `SystemExit` that the copy of `extend()`'s held input error raised after it closed and
   reopened the log came as the `__cause__` of the lifecycle rule's `TimelogError`, which an `except Exception`
   clause takes. Now the stop comes itself, with no note (F-425).

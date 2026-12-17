@@ -61,12 +61,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   closed", by the code that close runs (such as a warning hook), a `sys.monitoring` callback, a signal handler or
   another thread, makes that false, so the error gives way to the rule's `TimelogError`, raised from it; a stop
   that is not an `Exception`, such as `KeyboardInterrupt` or `SystemExit`, comes itself, with no note. An error
-  that the input's close raises in place of the call's takes the call's note only when the log was
-  not reopened since the first commit. That check is the last, as the one at its input's end is for a call that
-  returns: a close or reopen after it, such as a signal handler's as the error leaves `extend()`, is not seen. A
-  reopen with another `min_ts` before the first commit stores nothing and raises `TimelogError` too. `extend()`
-  reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of the timestamps: a reopen
-  from one of those has every row checked against the new floor.
+  that the input's close raises in place of the call's takes the call's note only when the log was not reopened
+  since the first commit. That check looks for a reopen and is the last; a close alone is last seen at the input's
+  end, as is any change for a call that returns. A change after the last check, such as a signal handler's as the
+  error leaves `extend()`, is not seen. A reopen with another `min_ts` before the first commit stores nothing and
+  raises `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument
+  input or of the timestamps: a reopen from one of those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
