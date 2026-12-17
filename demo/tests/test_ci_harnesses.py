@@ -2025,6 +2025,45 @@ class DurabilityHarnessTests(unittest.TestCase):
                     dur.Program.p_ki(types.SimpleNamespace(s=None, rng=types.SimpleNamespace(choice=choice)))
                 self.assertEqual(drew.exception.args[0], [0, 2, 6] + [1, 5] * timers)
 
+    def test_f433_the_soak_judges_only_the_measures_its_platform_provides(self) -> None:
+        # Codex 112.13: c_heap() read 0 without mallinfo2, sys.getallocatedblocks() reads 0 under PYTHONMALLOC=malloc
+        # (the matrix's ASan soak, where mallinfo2 reads 0 too: ASan's malloc stands in for glibc's), and a column of
+        # zeros passed as a plateau. A measure the platform lacks now reads None, counts as unmeasured and is judged by
+        # nothing; one it provides must read above 0.
+        dur = _durability()
+        for v in (dur.c_heap(), dur.blocks()):   # this platform's own, on every platform CI runs this file on
+            self.assertTrue(v is None or v > 0, v)
+        with mock.patch.object(dur.ctypes, "CDLL", lambda *a, **k: types.SimpleNamespace()):   # no mallinfo2
+            self.assertIsNone(dur.c_heap())
+        with mock.patch.object(sys, "getallocatedblocks", lambda: 0):
+            with mock.patch.dict(os.environ, {"PYTHONMALLOC": "malloc"}):
+                self.assertIsNone(dur.blocks())
+            with mock.patch.dict(os.environ, {"PYTHONMALLOC": "pymalloc"}):
+                self.assertEqual(dur.blocks(), 0)   # a count that does not work
+
+        def judge(col: int, value: object, last: object = None) -> dict:
+            """plateau() on six samples, flat but for column col: value, then last in the last third if given."""
+            samples = [[1 << 30, 500, 0, 300_000, 1 << 26] for _ in range(6)]   # resident, pages, retired, blocks, heap
+            for i, row in enumerate(samples):
+                row[col] = last if last is not None and i >= 4 else value
+            c = dur.Counter()
+            dur.plateau(c, samples)
+            return c
+
+        c = judge(2, 0)   # retired nodes drain to 0
+        self.assertEqual([k for k, v in c.items() if v],
+                         ["plateau_resident_bytes", "plateau_pages", "plateau_retired_nodes",
+                          "plateau_allocated_blocks", "plateau_C_heap_bytes", "plateau_checks"])
+        for col, what in ((3, "allocated blocks"), (4, "C heap bytes")):
+            key = what.replace(" ", "_")
+            with self.subTest(what=what):
+                c = judge(col, None)   # what the platform lacks: counted, judged by nothing
+                self.assertEqual((c["unmeasured_" + key], c["plateau_" + key], c["plateau_checks"]), (1, 0, 1))
+                with self.assertRaisesRegex(dur.Loss, f"{what} read 0 in the middle third"):
+                    judge(col, 0)
+                with self.assertRaisesRegex(dur.Loss, f"{what} 10000000 in the middle third, 20000000 in the last"):
+                    judge(col, 10_000_000, 20_000_000)   # a measure that ran still fails a growth
+
 
 if __name__ == "__main__":
     unittest.main()
