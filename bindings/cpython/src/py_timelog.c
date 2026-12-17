@@ -711,7 +711,11 @@ static PyObject* tl_py_copy(tl_py_module_state_t* st, PyObject* exc)
      * exhaustion) keeps a plain count, and its release can free it (F-395, b3-verify N-3). */
     PyObject* cls = Py_NewRef((PyObject*)Py_TYPE(exc));
     PyObject* c = st != NULL ? tl_py_copy_steps(st->copy_module, exc) : NULL;
-    Py_DECREF(cls);
+    {
+        TL_PY_PRESERVE_EXC_BEGIN;   /* a plain count's release can free the class, and its code runs (F-429) */
+        Py_DECREF(cls);
+        TL_PY_PRESERVE_EXC_END;
+    }
 #else
     PyObject* c = st != NULL ? PyObject_CallMethod(st->copy_module, "copy", "O", exc) : NULL;
 #endif
