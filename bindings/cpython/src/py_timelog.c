@@ -3215,7 +3215,7 @@ error_seq:
     }
     Py_RETURN_NONE;
 
-error_lock:   /* F-424: a commit found the log closed, before code the release below runs can reopen it */
+error_lock:   /* F-424: a commit found the log closed, before the release below runs code that can reopen it */
     shut = atomic_load_explicit(&self->closed, memory_order_acquire)
         ? atomic_load_explicit(&self->opens, memory_order_acquire) : 0;
 error_stream:
@@ -3239,14 +3239,15 @@ error_stream:
         note = 0;
     }
     (void)tl_py_not_own(self, note);
-    /* The note goes on a copy of an error other code holds, and the copy runs its class's code, which can close and
-     * reopen the log after the check above (Codex 110.4): the note then counts rows that went with the closed log. */
-    if (note > 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
+    /* The open whose reopen makes the error false: the note's, or the one a commit found closed (F-424). The release
+     * above runs the payloads' code, and the note goes on a copy of an error other code holds, which runs its class's
+     * code (Codex 110.4): either can close and reopen the log, and the call's own error then comes. A reopen after
+     * this is the facade's to check, after its input's close (F-423). */
+    uint64_t at = shut != 0 ? shut : note > 0 ? opens : 0;
+    if (at != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != at) {
         return tl_py_settle(self, committed);
     }
-    /* What a reopen from here on makes false, for the facade's check after its input's close (F-423, F-424): the
-     * note, or "Timelog is closed" from a commit. */
-    tl_py_stake_put(stake, shut != 0 ? shut : note > 0 ? opens : 0, committed);
+    tl_py_stake_put(stake, at, committed);
     return NULL;
 }
 

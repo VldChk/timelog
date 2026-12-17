@@ -4688,6 +4688,40 @@ def test_f425_a_stop_that_the_copy_raises_after_its_reopen_comes_itself(stop, ra
     log.close()
 
 
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("at", [1500, 10], ids=["after_the_first_commit", "before_it"])
+def test_f424_a_reopen_in_the_release_of_the_chunk_a_commit_found_closed_fails_the_extend(at, raw):
+    """F-424: the input closed the log, so the C stream's next commit raised "Timelog is closed", and a payload's
+    __del__ reopened the log as the stream released that chunk. extend() raised "Timelog is closed" with no note on
+    an open, empty log; the facade's check after its input's close catches it since the stake, the raw extend(), which
+    no facade checks after, only now that the stream checks after the release: the lifecycle rule's TimelogError,
+    raised from its own, with the count of the rows the closed log took."""
+    log = Timelog(maintenance="disabled")
+    committed = 1024 if at > 1024 else 0
+    armed = []
+
+    class Payload:
+        def __del__(self):
+            if armed and log.closed:
+                log.reopen()
+
+    def rows():
+        for i in range(3000):
+            if i == at:
+                log.close()      # the stream's next commit finds the log closed
+                armed.append(i)
+            yield (i, Payload())
+
+    with pytest.raises(_timelog.TimelogError) as ei:
+        (_timelog.Timelog.extend if raw else Timelog.extend)(log, rows())
+    assert re.match(_F298_REOPENED.format(committed), str(ei.value)), str(ei.value)
+    assert not getattr(ei.value, "__notes__", None)
+    cause = ei.value.__cause__
+    assert (str(cause), getattr(cause, "__notes__", None)) == ("Timelog is closed", None)
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("form", [list, tuple])
 def test_f428_the_raw_extend_of_a_list_whose_drain_reopens_the_log_fails(form):
     """F-428, Codex 112.8: the raw extend() of a list or tuple, one engine batch, checked for a reopen at its commit
