@@ -107,3 +107,7 @@ llvm_bin/
 .ideas/
 ideas-lab/
 audit/
+
+# Coverage data (embeds local paths)
+.coverage
+coverage.xml

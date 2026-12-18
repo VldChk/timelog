@@ -61,7 +61,9 @@ DEFAULT_CSVS: list[str] = []
 ISSUE_STATUS_CONFIRMED = "CONFIRMED_ENGINE_BUG"
 ISSUE_STATUS_CHECKER = "CHECKER_BUG"
 ISSUE_STATUS_TRANSIENT = "UNCONFIRMED_TRANSIENT"
-DEFAULT_FAIL_STATUSES = ISSUE_STATUS_CONFIRMED
+# The checker drives the engine from one thread against an exact model: a wrong answer that heals on a rerun or after
+# flush + compact is a read-path or publication bug, not noise (F-139). The CI driver runs with this default.
+DEFAULT_FAIL_STATUSES = ",".join((ISSUE_STATUS_CONFIRMED, ISSUE_STATUS_CHECKER, ISSUE_STATUS_TRANSIENT))
 
 
 def _utc_now_iso() -> str:
@@ -170,7 +172,7 @@ class RunConfig:
     log_alias_path: str | None = None
     ci_profile: str = "off"
     artifact_mode: str = "full"
-    fail_statuses: set[str] = field(default_factory=lambda: {DEFAULT_FAIL_STATUSES})
+    fail_statuses: set[str] = field(default_factory=lambda: _parse_fail_statuses(None))
     summary_json_out: str | None = None
     summary_md_out: str | None = None
     failure_bundle_out: str | None = None
@@ -210,12 +212,8 @@ class _TaggedSyntheticSource:
 
 
 def _parse_fail_statuses(raw: str | None) -> set[str]:
-    if raw is None:
-        return {DEFAULT_FAIL_STATUSES}
-    statuses = {token.strip() for token in raw.split(",") if token.strip()}
-    if not statuses:
-        return {DEFAULT_FAIL_STATUSES}
-    return statuses
+    statuses = {token.strip() for token in (raw or "").split(",") if token.strip()}
+    return statuses or _parse_fail_statuses(DEFAULT_FAIL_STATUSES)
 
 
 def _compute_exit_code(issue_status_counts: dict[str, int], fail_statuses: set[str]) -> RunOutcome:
@@ -416,7 +414,7 @@ class IssueRegistry:
             f"- Check index: `{check_index}`",
             "",
             "## Reproduction",
-            "```powershell",
+            "```bash",
             self.repro_cmd,
             "```",
             "",
@@ -508,7 +506,7 @@ class CsvRollingSource:
                 self.cycle_max_raw = ts_raw
             self.rows_in_cycle += 1
             ts = ts_raw + self.global_offset
-            if ts < TL_TS_MIN or ts > TL_TS_MAX:
+            if ts < TL_TS_MIN or ts >= TL_TS_MAX:   # no record at TL_TS_MAX (D5)
                 continue
             self.rows_emitted_in_cycle += 1
             return SourceRecord(
@@ -907,14 +905,18 @@ class CorrectnessRunner:
         self.checks_writer = JsonlWriter(self.run_dir / "checks.jsonl")
         self.issues_writer = JsonlWriter(self.run_dir / "issues.jsonl")
 
-        self.repro_cmd = (
-            "py -V:3.13 demo/correctness_checker.py "
+        self.repro_cmd = (  # the run's workload and gate, as the CI driver sets them (cp2b-b-5)
+            "python demo/correctness_checker.py "
             f"--duration-seconds={cfg.duration_seconds} "
             f"--seed={cfg.seed} "
             f"--source-mode={cfg.source_mode} "
+            f"--ooo-rate={cfg.ooo_rate} "
+            f"--mixed-alt-ooo-rate={cfg.mixed_alt_ooo_rate} "
             f"--len-checks={'on' if cfg.len_checks else 'off'} "
             f"--len-slice-samples={cfg.len_slice_samples} "
-            f"--len-consume-samples={cfg.len_consume_samples}"
+            f"--len-consume-samples={cfg.len_consume_samples} "
+            f"--ci-profile={cfg.ci_profile} "
+            f"--fail-statuses={','.join(sorted(cfg.fail_statuses))}"
         )
         self.issue_registry = IssueRegistry(self.run_dir, self.issues_writer, self.repro_cmd)
 
@@ -978,6 +980,8 @@ class CorrectnessRunner:
 
         self.op_index = 0
         self.check_index = 0
+        self.boundary_probe_runs = 0
+        self.side_probe_runs = 0
         self.inserts = 0
         self.deletes = 0
         self.mismatches = 0
@@ -992,7 +996,6 @@ class CorrectnessRunner:
         self._weights = [w for _, w in self.WEIGHTS]
 
         self.last_full_verify_mono = time.monotonic()
-        self.last_side_probe_mono = time.monotonic()
 
         self._write_run_header()
 
@@ -1012,20 +1015,28 @@ class CorrectnessRunner:
             flush=True,
         )
 
-    def _close_all(self) -> None:
+    def _close_engine(self) -> None:
+        """Runs before the outcome is computed: a failing flush() or close() is an issue of this run."""
         try:
             if self.csv_source is not None:
                 self.csv_source.close()
         except Exception:
             pass
-        try:
-            self.log.flush()
-        except Exception:
-            pass
-        try:
-            self.log.close()
-        except Exception:
-            pass
+        for name, call in (("flush", self.log.flush), ("close", self.log.close)):
+            try:
+                call()
+            except Exception as exc:
+                if name == "flush" and isinstance(exc, TimelogBusyError):
+                    continue  # retry-safe by contract, and tolerated during the run too (_safe_flush)
+                self._register_runtime_issue(
+                    kind="LIFECYCLE_CONTRACT",
+                    title=f"{name}() raised at shutdown",
+                    evidence={"exception": repr(exc), "traceback": traceback.format_exc()},
+                    severity="HIGH",
+                    status=ISSUE_STATUS_CONFIRMED,
+                )
+
+    def _close_writers(self) -> None:
         self.ops_writer.close()
         self.checks_writer.close()
         self.issues_writer.close()
@@ -1039,8 +1050,6 @@ class CorrectnessRunner:
 
         started = time.monotonic()
         last_progress = started
-        summary: dict[str, Any] | None = None
-        outcome: RunOutcome | None = None
         try:
             while True:
                 elapsed = time.monotonic() - started
@@ -1048,7 +1057,7 @@ class CorrectnessRunner:
                     break
 
                 self.op_index += 1
-                if self.op_index % 500 == 0:
+                if self.op_index % 100 == 0:
                     self._boundary_probe()
 
                 op_name = self._pick_operation()
@@ -1097,9 +1106,8 @@ class CorrectnessRunner:
                 if self.op_index % self.cfg.checkpoint_interval_ops == 0:
                     self._checkpoint()
 
-                if now - self.last_side_probe_mono >= 600:
+                if self.op_index % 200 == 0:  # by operations: a CI leg of 90 s never reached a wall-clock interval
                     self._side_probes()
-                    self.last_side_probe_mono = now
 
                 if now - last_progress >= 30:
                     print(
@@ -1112,17 +1120,17 @@ class CorrectnessRunner:
 
                 if self.issue_registry.count >= self.cfg.max_issues:
                     self.stop_reason = "max_issues_reached"
-
-            outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
-            summary = self._finalize_summary(started, outcome)
+            # A leg that ends before the first probe (a slow runner) runs each probe once (cp2b-a-8).
+            if not self.boundary_probe_runs:
+                self._boundary_probe()
+            if not self.side_probe_runs:
+                self._side_probes()
         finally:
-            self._close_all()
+            self._close_engine()
 
-        if outcome is None:
-            outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
-        if summary is None:
-            summary = self._build_summary(started, outcome)
-
+        outcome = _compute_exit_code(dict(self.issue_registry.by_status), self.cfg.fail_statuses)
+        summary = self._finalize_summary(started, outcome)
+        self._close_writers()
         self._finalize_artifacts(summary, outcome)
         self._write_summary_files(summary)
         self._print_summary(summary)
@@ -1200,10 +1208,11 @@ class CorrectnessRunner:
     def _make_stored_rows(self, src_records: list[SourceRecord]) -> list[StoredRow]:
         out: list[StoredRow] = []
         for src in src_records:
-            ts = _coerce_ts(self._bounded_ts(src.ts))
+            # TL_TS_MAX - 1 is the largest record timestamp (D5)
+            ts = _coerce_ts(min(self._bounded_ts(src.ts), TL_TS_MAX - 1))
             forced_ts = self._choose_reinsert_ts()
             if forced_ts is not None:
-                ts = _coerce_ts(self._bounded_ts(forced_ts))
+                ts = _coerce_ts(min(self._bounded_ts(forced_ts), TL_TS_MAX - 1))
             rid = self.next_rid
             self.next_rid += 1
             payload = self._diversify_payload(src.payload, src.src)
@@ -1997,8 +2006,8 @@ class CorrectnessRunner:
         rnd = self.shadow_fast.random_live_ts(self.rng)
         if rnd is not None:
             ts_candidates.append(rnd)
-        if self.shadow_fast.count_point(TL_TS_MAX) > 0:
-            ts_candidates.append(TL_TS_MAX)
+        if self.shadow_fast.count_point(TL_TS_MAX - 1) > 0:
+            ts_candidates.append(TL_TS_MAX - 1)
         if not ts_candidates:
             return
 
@@ -2323,6 +2332,7 @@ class CorrectnessRunner:
 
     def _side_probes(self) -> None:
         self.ops_writer.write({"op": "side_probes_start", "op_index": self.op_index}, flush=True)
+        self.side_probe_runs += 1
         try:
             self._views_exact_side_probe()
         except Exception:
@@ -2360,6 +2370,7 @@ class CorrectnessRunner:
 
     def _boundary_probe(self) -> None:
         self.ops_writer.write({"op": "boundary_probe_start", "op_index": self.op_index}, flush=True)
+        self.boundary_probe_runs += 1
         # TL_TS_MIN
         rid_min = self.next_rid
         self.next_rid += 1
@@ -2382,13 +2393,13 @@ class CorrectnessRunner:
         self.inserts += 1
         self._verify_point(TL_TS_MIN, "boundary_tl_ts_min")
 
-        # TL_TS_MAX (seed once; point-delete at TL_TS_MAX is intentionally unsupported)
+        # TL_TS_MAX - 1, the largest record timestamp (D5; seed once)
         if not self.boundary_max_seeded:
             rid_max = self.next_rid
             self.next_rid += 1
             row_max = StoredRow(
                 rid=rid_max,
-                ts=TL_TS_MAX,
+                ts=TL_TS_MAX - 1,
                 obj={"__cc_schema": 1, "rid": rid_max, "src": "boundary", "cycle": 0,
                      "payload_digest": _payload_digest("tl_ts_max"), "payload": "tl_ts_max"},
                 payload_digest=_payload_digest("tl_ts_max"),
@@ -2404,7 +2415,31 @@ class CorrectnessRunner:
             self._oracle_insert([row_max])
             self.inserts += 1
             self.boundary_max_seeded = True
-        self._verify_point(TL_TS_MAX, "boundary_tl_ts_max")
+        self._verify_point(TL_TS_MAX - 1, "boundary_tl_ts_max")
+        self._verify_point(TL_TS_MAX, "boundary_tl_ts_max_empty")
+
+        stored = False   # D5: no record at TL_TS_MAX: append raises ValueError and stores nothing
+        try:
+            self.log.append(TL_TS_MAX, {"__cc_schema": 1, "rid": -1, "src": "boundary", "payload": "tl_ts_max"})
+            stored = True
+        except ValueError:
+            pass
+        except Exception as exc:
+            self._register_runtime_issue(
+                kind="BOUNDARY_CONTRACT",
+                title="unexpected exception on append(TL_TS_MAX)",
+                evidence={"exception": repr(exc)},
+                severity="MEDIUM",
+                status=ISSUE_STATUS_CONFIRMED,
+            )
+        if stored:
+            self._register_runtime_issue(
+                kind="BOUNDARY_CONTRACT",
+                title="append(TL_TS_MAX) did not raise ValueError",
+                evidence={},
+                severity="HIGH",
+                status=ISSUE_STATUS_CONFIRMED,
+            )
 
         raised = False
         try:
@@ -2506,6 +2541,8 @@ class CorrectnessRunner:
                 "deletes": self.deletes,
                 "live_rows": self.shadow_fast.live_count(),
                 "full_verifies": self.full_verifies,
+                "boundary_probes": self.boundary_probe_runs,
+                "side_probes": self.side_probe_runs,
                 "mismatches": self.mismatches,
                 "len_checks_total": self.len_checks_total,
                 "len_checks_failed": self.len_checks_failed,
@@ -2550,6 +2587,7 @@ class CorrectnessRunner:
             f"- Deletes: `{summary['stats']['deletes']}`",
             f"- Live rows: `{summary['stats']['live_rows']}`",
             f"- Full verifies: `{summary['stats']['full_verifies']}`",
+            f"- Probes: boundary `{summary['stats']['boundary_probes']}`, side `{summary['stats']['side_probes']}`",
             f"- Mismatches: `{summary['stats']['mismatches']}`",
             f"- Len checks total: `{summary['stats']['len_checks_total']}`",
             f"- Len checks failed: `{summary['stats']['len_checks_failed']}`",
@@ -2589,7 +2627,7 @@ class CorrectnessRunner:
                 md.append(f"- `{item}`")
         else:
             md.append("- pending")
-        md += ["", "## Reproduction Command", "", "```powershell", self.repro_cmd, "```", ""]
+        md += ["", "## Reproduction Command", "", "```bash", self.repro_cmd, "```", ""]
         return "\n".join(md) + "\n"
 
     def _finalize_summary(self, started: float, outcome: RunOutcome) -> dict[str, Any]:
