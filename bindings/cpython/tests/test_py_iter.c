@@ -20,6 +20,8 @@
 extern void tl_py_iter_test_reset_failpoints(void);
 extern void tl_py_iter_test_fail_iternext_once(void);
 extern void tl_py_iter_test_fail_next_batch_once(void);
+extern _Atomic(uint64_t) tl_py_iter_test_counts;   /* range counts the iterators ran (F-089) */
+extern _Atomic(int) tl_py_iter_fail_count_once;     /* the next such count fails (cp7-b-8) */
 #endif
 
 static PyObject* test_module = NULL;
@@ -1407,6 +1409,102 @@ TEST(next_batch_alloc_failure_is_fail_closed)
 }
 
 /*===========================================================================
+ * Lazy len (F-089, F-102 item 1)
+ *===========================================================================*/
+
+/* Run Python source with g as its globals: 0, or -1 with the exception printed. */
+static int f089_run(PyObject* g, const char* src)
+{
+    PyObject* r = PyRun_String(src, Py_file_input, g, g);
+    if (r == NULL) {
+        PyErr_Print();
+        return -1;
+    }
+    Py_DECREF(r);
+    return 0;
+}
+
+TEST(f089_iterator_creation_does_not_count)
+{
+#ifdef TL_PY_ITER_TEST_HOOKS
+    /* F-089 (binding half) and F-102 item 1: every iterator counted its range at creation, attached: a walk of the
+     * L1 segments in the range and, for each, of every pending tombstone in the range. len(it) now counts on first
+     * use. Counted at 500 and 8,000 L1 segments (one record per hour window): creating an iterator of each kind runs
+     * no count at either size; the first len() counts each once; a second len(), repr() and iteration count no
+     * more. The plan's per-segment sources are the core's half (l1-read-path), not counted here. */
+    static const char* build =
+        "import array\n"
+        "log = Timelog(maintenance='disabled', busy_policy='flush', window_size=3600000)\n"
+        "log.bulk_append(array.array('q', range(0, S * 3600000, 3600000)), [None] * S)\n"
+        "log.flush()\n"
+        "log.compact()\n"
+        "while log.maint_step():\n"
+        "    pass\n"
+        "assert log.stats()['storage']['segments_l1'] == S, 'trigger not reached'\n"
+        "mid = S // 2 * 3600000\n";
+    static const long sizes[2] = {500, 8000};
+    for (int k = 0; k < 2; k++) {
+        PyObject* g = Py_BuildValue("{s:O,s:l}", "Timelog", test_timelog_type, "S", sizes[k]);
+        ASSERT_NOT_NULL(g);
+        ASSERT_EQ(f089_run(g, build), 0);
+        tl_py_iter_test_counts = 0;
+        ASSERT_EQ(f089_run(g, "its = [log.all(), log.since(mid), log.until(mid), log.range(0, mid),\n"
+                              "       log.equal(mid), log.point(mid)]\n"), 0);
+        ASSERT_EQ(tl_py_iter_test_counts, 0);   /* creation counts nothing, at either size */
+        ASSERT_EQ(f089_run(g, "n = [len(it) for it in its]\n"
+                              "assert n == [S, S - S // 2, S // 2, S // 2, 1, 1], n\n"), 0);
+        ASSERT_EQ(tl_py_iter_test_counts, 6);   /* the first len() counts each iterator once */
+        ASSERT_EQ(f089_run(g, "assert [len(it) for it in its] == n\n"
+                              "assert all(f'remaining={c}>' in repr(it) for it, c in zip(its, n))\n"
+                              "assert [len(list(it)) for it in its] == n\n"
+                              "log.close()\n"), 0);
+        ASSERT_EQ(tl_py_iter_test_counts, 6);   /* a second len(), repr() and iteration count no more */
+        Py_DECREF(g);
+    }
+#else
+    ASSERT(0);
+#endif
+}
+
+TEST(f089_failed_count_raises_and_is_retried)
+{
+#ifdef TL_PY_ITER_TEST_HOOKS
+    /* cp7-b-8 (F-089): len(it) and repr(it) count on first use, so a failed count, such as TL_ENOMEM with deletes in
+     * two places, raises from them. The next call counts again and gives the right answer. */
+    PyObject* g = Py_BuildValue("{s:O}", "Timelog", test_timelog_type);
+    ASSERT_NOT_NULL(g);
+    ASSERT_EQ(f089_run(g, "log = Timelog(maintenance='disabled')\n"
+                          "for t in range(10):\n"
+                          "    log.append(t, None)\n"
+                          "a, b = log.all(), log.all()\n"), 0);
+    tl_py_iter_fail_count_once = 1;
+    ASSERT_EQ(f089_run(g, "try:\n"
+                          "    len(a)\n"
+                          "except MemoryError:\n"
+                          "    pass\n"
+                          "else:\n"
+                          "    raise AssertionError('len() did not raise the failed count')\n"
+                          "assert len(a) == 10, len(a)\n"), 0);
+    ASSERT_EQ(tl_py_iter_fail_count_once, 0);   /* trigger reached */
+    tl_py_iter_fail_count_once = 1;
+    ASSERT_EQ(f089_run(g, "try:\n"
+                          "    repr(b)\n"
+                          "except MemoryError:\n"
+                          "    pass\n"
+                          "else:\n"
+                          "    raise AssertionError('repr() did not raise the failed count')\n"
+                          "assert 'remaining=10>' in repr(b), repr(b)\n"
+                          "assert len(list(b)) == 10\n"
+                          "a.close()\n"
+                          "log.close()\n"), 0);
+    ASSERT_EQ(tl_py_iter_fail_count_once, 0);
+    Py_DECREF(g);
+#else
+    ASSERT(0);
+#endif
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -1473,6 +1571,11 @@ int main(int argc, char* argv[])
     run_next_batch_closed();
     run_iternext_alloc_failure_is_fail_closed();
     run_next_batch_alloc_failure_is_fail_closed();
+
+    /* Lazy len */
+    printf("\n[Lazy len]\n");
+    run_f089_iterator_creation_does_not_count();
+    run_f089_failed_count_raises_and_is_retried();
 
     tlpy_clear_test_module();
 
