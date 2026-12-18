@@ -13,12 +13,17 @@
  * Tests use the tl__test_assert_hook mechanism to intercept assertions
  * without terminating the process.
  *
+ * tl_close() with a snapshot open is refused in every build (F-347): see
+ * the section of that name.
+ *
  *===========================================================================*/
 
 #include "test_harness.h"
 #include "timelog/timelog.h"
 #include "internal/tl_defs.h"
 #include "internal/tl_alloc.h"
+#include "internal/tl_atomic.h"
+#include "internal/tl_sync.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -143,9 +148,9 @@ TEST_DECLARE(lifetime_iter_outlive_snapshot_debug_assert) {
     (void)it;  /* Suppress unused warning - intentionally leaked */
 
     /*
-     * Clean up timelog. tl_close() will trigger assertion due to
-     * snapshot_count being wrong (we suppressed the abort, but the
-     * snapshot was still freed, leaving the count in a bad state).
+     * Clean up timelog. The released snapshot is no longer counted, so
+     * tl_close() is not refused (F-347); the hook stays on for any
+     * assertion the leaked iterator trips on the way.
      */
     EXPECT_ASSERT_BEGIN();
     tl_close(tl);
@@ -160,7 +165,8 @@ TEST_DECLARE(lifetime_iter_outlive_snapshot_debug_assert) {
  *
  * In TL_DEBUG builds, calling tl_close() with unreleased snapshots
  * triggers TL_ASSERT_MSG(outstanding == 0, ...). This test verifies
- * that behavior using the assert hook mechanism.
+ * that behavior using the assert hook mechanism. The close itself is
+ * refused (F-347), so the test releases and closes: nothing leaks.
  *---------------------------------------------------------------------------*/
 #if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
 TEST_DECLARE(lifetime_close_with_outstanding_debug_assert) {
@@ -191,12 +197,9 @@ TEST_DECLARE(lifetime_close_with_outstanding_debug_assert) {
     /* Clear hook */
     EXPECT_ASSERT_END();
 
-    /*
-     * Note: After tl_close, the snapshot is in an invalid state.
-     * We cannot safely release it since the timelog is closed.
-     * In production, this would be a memory leak - which is why
-     * the assertion exists to catch this bug early.
-     */
+    /* The close was refused: the log and the snapshot are as they were. */
+    tl_snapshot_release(snap);
+    tl_close(tl);
 }
 #endif /* TL_DEBUG && TL_TEST_HOOKS */
 
@@ -346,6 +349,191 @@ TEST_DECLARE(lifetime_reacquire_after_release) {
 }
 
 /*===========================================================================
+ * tl_close() With a Snapshot Open (F-347)
+ *
+ * A snapshot the caller still holds points into what tl_close() frees. A
+ * release build did not look: it freed the log under it, the next use of
+ * the snapshot read freed memory and the next call on the log died in a
+ * destroyed lock. tl_close() now counts the caller's snapshots and refuses
+ * while one is open: one TL_LOG_ERROR line that counts them, nothing freed,
+ * the log as it was, its worker running. A build with TL_DEBUG logs the
+ * same line and then asserts; these tests take the assertion through the
+ * hook. The count under failed allocations: f347_sweep_snapshot_acquire.
+ *===========================================================================*/
+
+static struct {
+    tl_atomic_u32 refusals;  /* ERROR lines that name the snapshots and say nothing was freed */
+    tl_atomic_u32 open;      /* the snapshots the last of them counted */
+    tl_atomic_u32 closing;   /* "timelog closing" lines: a close that went on */
+    tl_atomic_u32 drops;
+    tl_atomic_u32 parked;    /* a drop callback is waiting for tl_close() */
+} g_f347;
+
+static void f347_log_fn(void* ctx, int level, const char* msg) {
+    (void)ctx;
+    const char* at = strstr(msg, "tl_close: ");
+    if (level == TL_LOG_ERROR && at != NULL && strstr(at, "snapshot(s) not released") != NULL &&
+        strstr(at, "nothing was freed") != NULL) {
+        tl_atomic_store_relaxed_u32(&g_f347.open, (uint32_t)strtoul(at + strlen("tl_close: "), NULL, 10));
+        tl_atomic_fetch_add_u32(&g_f347.refusals, 1, TL_MO_RELAXED);
+    }
+    if (level == TL_LOG_INFO && strstr(msg, "timelog closing") != NULL) {
+        tl_atomic_fetch_add_u32(&g_f347.closing, 1, TL_MO_RELAXED);
+    }
+}
+
+/* The first drop parks its thread until tl_close() is past its checks, or
+ * refused (up to 5 s). */
+static void f347_on_drop(void* ctx, tl_ts_t ts, tl_handle_t handle) {
+    (void)ctx;
+    (void)ts;
+    (void)handle;
+    if (tl_atomic_fetch_add_u32(&g_f347.drops, 1, TL_MO_RELAXED) != 0) {
+        return;
+    }
+    tl_atomic_store_u32(&g_f347.parked, 1, TL_MO_RELEASE);
+    for (int i = 0; i < 500 && tl_atomic_load_u32(&g_f347.closing, TL_MO_ACQUIRE) == 0 &&
+                    tl_atomic_load_u32(&g_f347.refusals, TL_MO_ACQUIRE) == 0; i++) {
+        tl_sleep_ms(10);
+    }
+}
+
+static tl_status_t f347_open(tl_maint_mode_t mode, tl_timelog_t** out) {
+    tl_atomic_store_relaxed_u32(&g_f347.refusals, 0);
+    tl_atomic_store_relaxed_u32(&g_f347.open, 0);
+    tl_atomic_store_relaxed_u32(&g_f347.closing, 0);
+    tl_atomic_store_relaxed_u32(&g_f347.drops, 0);
+    tl_atomic_store_relaxed_u32(&g_f347.parked, 0);
+
+    tl_config_t cfg;
+    tl_config_init_defaults(&cfg);
+    cfg.maintenance_mode = mode;
+    cfg.memtable_max_bytes = 4096;  /* 256 records */
+    cfg.max_delta_segments = 100;   /* only an explicit request compacts */
+    cfg.on_drop_handle = f347_on_drop;
+    cfg.log_fn = f347_log_fn;
+    cfg.log_level = TL_LOG_INFO;
+    return tl_open(&cfg, out);
+}
+
+/* tl_close() on a log with `open` snapshots of the caller's: true when it
+ * was refused, once more than before, its line counts them, and no close
+ * went on. A caller that gets false must not touch the log again: it may be
+ * freed. */
+static bool f347_close_is_refused(tl_timelog_t* tl, uint32_t open) {
+    uint32_t before = tl_atomic_load_relaxed_u32(&g_f347.refusals);
+#if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
+    EXPECT_ASSERT_BEGIN();
+#endif
+    tl_close(tl);
+    bool refused = tl_atomic_load_relaxed_u32(&g_f347.refusals) == before + 1 &&
+                   tl_atomic_load_relaxed_u32(&g_f347.open) == open &&
+                   tl_atomic_load_relaxed_u32(&g_f347.closing) == 0;
+#if defined(TL_DEBUG) && defined(TL_TEST_HOOKS)
+    refused = refused && EXPECT_ASSERT_TRIGGERED();  /* a Debug build asserts as well */
+    EXPECT_ASSERT_END();
+#endif
+    return refused;
+}
+
+/* F-347: every snapshot the caller acquired counts once and every release
+ * uncounts once; while one is open tl_close() is refused and the log, its
+ * records and the held snapshots stay as they were. */
+TEST_DECLARE(f347_close_with_a_snapshot_is_refused) {
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, f347_open(TL_MAINT_DISABLED, &tl));
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_append(tl, ts, (tl_handle_t)(ts + 1)));
+    }
+    tl_snapshot_t* snaps[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snaps[i]));
+    }
+    uint64_t n = 0;
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &n));  /* its own snapshot comes and goes */
+
+    TEST_ASSERT_MSG(f347_close_is_refused(tl, 3), "tl_close() with three snapshots open was not refused for three");
+
+    TEST_ASSERT_STATUS(TL_OK, tl_append(tl, 1000, 1001));
+    TEST_ASSERT_STATUS(TL_OK, tl_count(tl, &n));
+    TEST_ASSERT_EQ(101, n);
+    TEST_ASSERT_EQ(100, lifetime_count_records(snaps[0]));  /* the held view, not the new record */
+
+    tl_snapshot_release(snaps[0]);
+    tl_snapshot_release(snaps[1]);
+    TEST_ASSERT_MSG(f347_close_is_refused(tl, 1), "tl_close() with one snapshot left open was not refused for one");
+
+    tl_snapshot_release(snaps[2]);
+    tl_close(tl);  /* every snapshot released: this one closes */
+    TEST_ASSERT_EQ(2, tl_atomic_load_relaxed_u32(&g_f347.refusals));
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&g_f347.closing));
+}
+
+/* F-347: the check comes before the worker is stopped, so a refused close
+ * leaves the worker running: a run sealed after it still reaches L0, which
+ * only the worker does in background mode. */
+TEST_DECLARE(f347_refused_close_leaves_the_worker_running) {
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, f347_open(TL_MAINT_BACKGROUND, &tl));
+    tl_snapshot_t* snap = NULL;
+    TEST_ASSERT_STATUS(TL_OK, tl_snapshot_acquire(tl, &snap));
+
+    TEST_ASSERT_MSG(f347_close_is_refused(tl, 1), "tl_close() with a snapshot open was not refused");
+
+    for (tl_ts_t ts = 0; ts < 300; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    bool flushed = false;
+    for (int i = 0; i < 500 && !flushed; i++) {
+        tl_snapshot_t* now = NULL;
+        tl_stats_t stats;
+        memset(&stats, 0, sizeof(stats));
+        if (tl_snapshot_acquire(tl, &now) == TL_OK) {
+            (void)tl_stats(now, &stats);
+            tl_snapshot_release(now);
+        }
+        flushed = stats.flushes_total > 0;
+        if (!flushed) {
+            tl_sleep_ms(10);  /* until the worker flushed (up to 5 s) */
+        }
+    }
+    tl_snapshot_release(snap);
+    tl_close(tl);
+
+    TEST_ASSERT_MSG(flushed, "the worker did not flush after the refused close");
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&g_f347.refusals));
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&g_f347.closing));
+}
+
+/* F-347: the engine's own snapshots are not counted. A compaction holds one
+ * while it fires its drops; the worker is parked there when tl_close() looks,
+ * and the close goes on: it is not refused for a snapshot the caller cannot
+ * release. */
+TEST_DECLARE(f347_close_during_maintenance_is_not_refused) {
+    tl_timelog_t* tl = NULL;
+    TEST_ASSERT_STATUS(TL_OK, f347_open(TL_MAINT_BACKGROUND, &tl));
+    for (tl_ts_t ts = 0; ts < 100; ts++) {
+        (void)tl_append(tl, ts, (tl_handle_t)(ts + 1));
+    }
+    (void)tl_flush(tl);
+    (void)tl_delete_range(tl, 10, 50);
+    (void)tl_flush(tl);    /* the tombstone and its records are in L0 */
+    uint32_t early = tl_atomic_load_relaxed_u32(&g_f347.drops);
+    (void)tl_compact(tl);  /* the worker's compaction drops them */
+    for (int i = 0; i < 500 && tl_atomic_load_u32(&g_f347.parked, TL_MO_ACQUIRE) == 0; i++) {
+        tl_sleep_ms(10);  /* until the worker is inside the first drop (up to 5 s) */
+    }
+    bool parked = tl_atomic_load_u32(&g_f347.parked, TL_MO_ACQUIRE) != 0;
+
+    tl_close(tl);  /* no snapshot of the caller's is open */
+
+    TEST_ASSERT_EQ(0, early);
+    TEST_ASSERT_MSG(parked, "trigger not reached: no compaction drop parked the worker");
+    TEST_ASSERT_EQ(0, tl_atomic_load_relaxed_u32(&g_f347.refusals));
+    TEST_ASSERT_EQ(1, tl_atomic_load_relaxed_u32(&g_f347.closing));
+}
+
+/*===========================================================================
  * Test Runner
  *===========================================================================*/
 
@@ -362,4 +550,10 @@ void run_snapshot_lifetime_tests(void) {
     /* These tests run in all builds */
     RUN_TEST(lifetime_multiple_iterators_lifecycle);
     RUN_TEST(lifetime_reacquire_after_release);
+
+    /* tl_close() with a snapshot open; the two with a worker end the run if
+     * they fail, their log may still be open */
+    RUN_TEST(f347_close_with_a_snapshot_is_refused);
+    RUN_TEST_OR_EXIT(f347_refused_close_leaves_the_worker_running);
+    RUN_TEST_OR_EXIT(f347_close_during_maintenance_is_not_refused);
 }

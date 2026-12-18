@@ -1,0 +1,5 @@
+# The tools that build and check the published sdist and wheels (F-062). The workflows install them with
+# `pip install -c .github/release-requirements.txt <tool>`; Dependabot proposes their updates (.github/dependabot.yml).
+build==1.6.1
+cibuildwheel==4.3.5
+twine==7.0.0
