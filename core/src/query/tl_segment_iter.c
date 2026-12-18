@@ -97,6 +97,21 @@ void tl_segment_iter_init(tl_segment_iter_t* it,
     }
 }
 
+void tl_segment_iter_init_pages(tl_segment_iter_t* it,
+                                 const tl_segment_t* seg,
+                                 size_t first_page) {
+    tl_segment_iter_init(it, seg, TL_TS_MIN, 0, true);
+    if (it->done || first_page == 0) {
+        return;
+    }
+    if (first_page >= it->page_end) {
+        it->done = true;
+        return;
+    }
+    it->page_idx = first_page;
+    init_page_bounds(it);   /* every row: a page is never empty */
+}
+
 /*===========================================================================
  * Iteration
  *===========================================================================*/

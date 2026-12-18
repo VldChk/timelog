@@ -39,10 +39,6 @@
 #include "timelogpy/py_handle.h"
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /*===========================================================================
  * PyPageSpan Type
  *
@@ -159,9 +155,5 @@ int TlPyPageSpan_Check(PyObject* op, const tl_py_module_state_t* st);
  * @return New PageSpan object, or NULL on error (view NOT consumed)
  */
 PyObject* PyPageSpan_FromView(tl_pagespan_view_t* view, PyObject* timelog);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_SPAN_H */

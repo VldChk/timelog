@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "timelogpy/py_compat.h"
 #include "timelogpy/py_module_state.h"
 #include "timelogpy/py_timelog.h"
 #include "timelogpy/py_iter.h"
@@ -153,6 +154,7 @@ static int timelog_traverse(PyObject* module, visitproc visit, void* arg)
 
     Py_VISIT(st->exc_timelog_error);
     Py_VISIT(st->exc_timelog_busy_error);
+    Py_VISIT(st->copy_module);
     for (size_t i = 0; i < TIMELOG_TYPE_COUNT; i++) {
         PyObject* type_obj = timelog_type_value(st, &timelog_type_table[i]);
         Py_VISIT(type_obj);
@@ -183,6 +185,7 @@ static void timelog_clear_state_refs(tl_py_module_state_t* st)
 
     timelog_clear_types(st);
     TlPy_ClearErrors(st);
+    Py_CLEAR(st->copy_module);
 }
 
 static int timelog_clear(PyObject* module)
@@ -196,6 +199,15 @@ static int timelog_clear(PyObject* module)
     st->initialized = 0;
     timelog_clear_state_refs(st);
     return 0;
+}
+
+/* m_free (F-355): a module freed by refcount alone gets m_free, never m_clear.
+ * An exec that fails after TlPy_InitErrors, before any type holds the module,
+ * forms no cycle, and its error classes outlived the module. A clear after the
+ * collector's m_clear does nothing: Py_CLEAR left every slot NULL. */
+static void timelog_free(void* module)
+{
+    (void)timelog_clear((PyObject*)module);
 }
 
 static void timelog_remove_managed_exports(PyObject* module)
@@ -305,6 +317,17 @@ typedef struct {
     int existed;
 } timelog_export_snapshot_t;
 
+static void timelog_discard_export_snapshots(timelog_export_snapshot_t* snapshots,
+                                             size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        Py_XDECREF(snapshots[i].old_value);
+        snapshots[i].old_value = NULL;
+        snapshots[i].existed = 0;
+    }
+}
+
 static int timelog_snapshot_exports(PyObject* module,
                                     timelog_export_snapshot_t* snapshots,
                                     size_t n)
@@ -317,23 +340,15 @@ static int timelog_snapshot_exports(PyObject* module,
     }
 
     for (i = 0; i < n; i++) {
-        PyObject* old = PyDict_GetItemString(module_dict,
-                                             timelog_export_table[i].name);
-        snapshots[i].old_value = old != NULL ? Py_NewRef(old) : NULL;
-        snapshots[i].existed = old != NULL;
+        int found = tl_py_dict_get_string_ref(module_dict, timelog_export_table[i].name,
+                                              &snapshots[i].old_value);
+        if (found < 0) {
+            timelog_discard_export_snapshots(snapshots, i);
+            return -1;
+        }
+        snapshots[i].existed = found;
     }
     return 0;
-}
-
-static void timelog_discard_export_snapshots(timelog_export_snapshot_t* snapshots,
-                                             size_t n)
-{
-    size_t i;
-    for (i = 0; i < n; i++) {
-        Py_XDECREF(snapshots[i].old_value);
-        snapshots[i].old_value = NULL;
-        snapshots[i].existed = 0;
-    }
 }
 
 static void timelog_restore_exports(PyObject* module,
@@ -440,6 +455,22 @@ static int timelog_exec(PyObject* module)
         return -1;
     }
 
+    /* The pyproject.toml version, defined by CMake (F-130). Nothing has been
+     * modified yet, and both exec paths below pass through here. */
+    if (PyModule_AddStringConstant(module, "__version__", TIMELOG_VERSION) < 0) {
+        return -1;
+    }
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* A hook build (matrix leg py-314t-hooks): tests that need a seam check it. */
+    if (PyModule_AddObjectRef(module, "_TEST_HOOKS", Py_True) < 0) {
+        return -1;
+    }
+#endif
+    /* The notes core copies an error with it (tl_py_copy): imported here, not by a write (F-289). */
+    if (st->copy_module == NULL && (st->copy_module = PyImport_ImportModule("copy")) == NULL) {
+        return -1;
+    }
+
     if (timelog_state_is_invalid(st)) {
         timelog_remove_managed_exports(module);
         timelog_clear_state_refs(st);
@@ -510,7 +541,7 @@ static struct PyModuleDef timelog_module = {
     timelog_slots,                        /* m_slots */
     timelog_traverse,                     /* m_traverse */
     timelog_clear,                        /* m_clear */
-    NULL                                  /* m_free (nothing to free) */
+    timelog_free                          /* m_free */
 };
 
 PyMODINIT_FUNC PyInit__timelog(void)

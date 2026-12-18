@@ -8,6 +8,9 @@
 
 #define TL_LOG_MAX_MESSAGE_LEN 1024
 
+TL_THREAD_LOCAL unsigned tl__cb_user = 0;
+tl_atomic_u32 tl__cb_user_any = 0;
+
 /*===========================================================================
  * Initialization
  *===========================================================================*/
@@ -47,6 +50,10 @@ void tl__log_v(tl_log_ctx_t* log, tl_log_level_t level,
         return;
     }
 
+    if (tl__cb_user >= 2) {
+        return;  /* logged inside log_fn inside a callback: see tl__cb_user */
+    }
+
     char buffer[TL_LOG_MAX_MESSAGE_LEN];
     int prefix_len;
     int msg_len;
@@ -73,7 +80,9 @@ void tl__log_v(tl_log_ctx_t* log, tl_log_level_t level,
     }
 
     /* Call user's log function */
+    tl__cb_user++;
     log->fn(log->ctx, (int)level, buffer);
+    tl__cb_user--;
 }
 
 void tl__log(tl_log_ctx_t* log, tl_log_level_t level,

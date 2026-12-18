@@ -5,6 +5,7 @@
 #include "../internal/tl_alloc.h"
 #include "../internal/tl_atomic.h"
 #include "../internal/tl_intervals.h"
+#include "../internal/tl_rcbuf.h"
 #include "tl_ooorun.h"
 
 /*===========================================================================
@@ -12,9 +13,9 @@
  *
  * A memrun is the sealed, immutable result of a memtable seal operation.
  * It contains:
- * - run: sorted append-only records (from active_run)
+ * - run: sorted append-only records (the memtable's in-order run)
  * - ooo_runs: immutable sorted OOO runs (sorted by ts+handle, created from head)
- * - tombs: coalesced tombstone intervals (from active_tombs)
+ * - tombs: coalesced tombstone intervals (the memtable's)
  *
  * Reference Counting:
  * - Sealed queue owns one reference
@@ -42,6 +43,10 @@ struct tl_memrun {
      *-----------------------------------------------------------------------*/
     tl_record_t*    run;         /* Sorted in-order records */
     size_t          run_len;     /* Count of in-order records */
+    tl_rcbuf_t*     run_owner;   /* NULL, or the buffer run points into: the
+                                  * seal's, which memviews of the active
+                                  * memtable may share (F-043); released
+                                  * instead of freeing run */
 
     tl_ooorunset_t* ooo_runs;    /* Immutable OOO runs (pinned) */
     size_t          ooo_total_len; /* Total OOO records across runs */
@@ -54,6 +59,8 @@ struct tl_memrun {
      *-----------------------------------------------------------------------*/
     tl_interval_t*  tombs;       /* Coalesced intervals */
     size_t          tombs_len;   /* Count of intervals */
+    tl_rcbuf_t*     tombs_owner; /* NULL, or the buffer tombs points into, as
+                                  * run_owner for run (F-043) */
 
     /*-----------------------------------------------------------------------
      * Bounds (computed at seal time - includes records AND tombstones)
@@ -233,10 +240,9 @@ TL_INLINE tl_intervals_imm_t tl_memrun_tombs_imm(const tl_memrun_t* mr) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
 
-#ifdef TL_DEBUG
 /**
  * Validate memrun invariants.
  * @return true if valid, false if invariants violated
@@ -250,6 +256,5 @@ TL_INLINE tl_intervals_imm_t tl_memrun_tombs_imm(const tl_memrun_t* mr) {
  * - refcnt > 0
  */
 bool tl_memrun_validate(const tl_memrun_t* mr);
-#endif
 
 #endif /* TL_MEMRUN_H */
