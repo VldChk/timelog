@@ -154,6 +154,7 @@ class LayerAStaticCheckTests(unittest.TestCase):
         helper = layer_a.FT_LIST_BLOCK + "PyList_New(n);\n"   # tl_py_list_new's, [None] grown in place on FT builds
         for bad in (new.format("1"), new.format("cap"), "    *cap = n;\n    return PyList_New(n);\n",
                     helper + new.format("n"), helper.replace("#ifdef", "#ifndef"), helper.replace("(n > 0)", "(n > 9)"),
+                    helper.replace("(n == 1)", "(n == 2)"),   # a [None] handed out for two rows
                     '    notes = own != NULL ? Py_BuildValue("[O]", own) : NULL;\n',   # FO-2's first patch: PyList_New(1)
                     '    r = PyObject_CallFunction(f, "[i]", 4);\n', '    r = PyObject_CallMethod(o, "get", "O[O]", a, b);\n',
                     '    return Py_BuildValue(\n        "{s:K,"\n        "s:[KK]}",\n        "a", x, "b", y, z);\n'):
