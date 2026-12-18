@@ -1,4 +1,5 @@
 #include "tl_page.h"
+#include "../internal/tl_refcount.h"
 #include "../internal/tl_search.h"
 #include <string.h>  /* memcpy */
 
@@ -104,6 +105,7 @@ tl_status_t tl_page_build(tl_alloc_ctx_t* alloc,
     page->count = (uint32_t)count;
     page->min_ts = records[0].ts;
     page->max_ts = records[count - 1].ts;
+    tl_atomic_init_u32(&page->refcnt, 1);
 
     *out = page;
     return TL_OK;
@@ -120,6 +122,26 @@ void tl_page_destroy(tl_page_t* page, tl_alloc_ctx_t* alloc) {
     }
 }
 
+tl_page_t* tl_page_acquire(tl_page_t* page) {
+    /* The caller holds a reference, so the count cannot reach zero meanwhile:
+     * relaxed is enough (as for segments). */
+    TL_REFCOUNT_ACQUIRE(&page->refcnt,
+                        "page acquire after final release",
+                        "page refcount overflow");
+    return page;
+}
+
+void tl_page_release(tl_page_t* page, tl_alloc_ctx_t* alloc) {
+    if (page == NULL) {
+        return;
+    }
+    /* acq_rel: the last release sees every other holder's reads done before
+     * it frees the page (see tl_refcount.h). */
+    TL_REFCOUNT_RELEASE(&page->refcnt,
+                        tl_page_destroy(page, alloc),
+                        "page double-release: refcnt was 0 before decrement");
+}
+
 /*===========================================================================
  * Binary Search Functions
  *===========================================================================*/
@@ -130,10 +152,8 @@ size_t tl_page_lower_bound(const tl_page_t* page, tl_ts_t target) {
 }
 
 /*===========================================================================
- * Page Validation (Debug Only)
+ * Page Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_page_validate(const tl_page_t* page) {
     if (page == NULL) {
@@ -159,8 +179,6 @@ bool tl_page_validate(const tl_page_t* page) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */
 
 /*===========================================================================
  * Page Catalog
@@ -299,10 +317,8 @@ size_t tl_page_catalog_find_start_ge(const tl_page_catalog_t* cat, tl_ts_t ts) {
 }
 
 /*===========================================================================
- * Catalog Validation (Debug Only)
+ * Catalog Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 bool tl_page_catalog_validate(const tl_page_catalog_t* cat) {
     if (cat == NULL) {
@@ -352,5 +368,3 @@ bool tl_page_catalog_validate(const tl_page_catalog_t* cat) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */

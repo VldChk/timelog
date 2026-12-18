@@ -31,10 +31,6 @@
 
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /*===========================================================================
  * PyPageSpanObjectsView Type
  *
@@ -77,9 +73,5 @@ int TlPyPageSpanObjectsView_Check(PyObject* op, const tl_py_module_state_t* st);
  * @return New PageSpanObjectsView object, or NULL on error
  */
 PyObject* PyPageSpanObjectsView_Create(PyObject* span);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_SPAN_OBJECTS_H */

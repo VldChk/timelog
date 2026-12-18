@@ -89,30 +89,4 @@ TL_INLINE uint64_t tl_count_records_in_segment_range(const tl_segment_t* seg,
     return total;
 }
 
-TL_INLINE uint64_t tl_count_records_in_segment_since(const tl_segment_t* seg,
-                                                     tl_ts_t a) {
-    if (seg == NULL || seg->page_count == 0) {
-        return 0;
-    }
-
-    const tl_page_catalog_t* cat = tl_segment_catalog(seg);
-    size_t first = tl_page_catalog_find_first_ge(cat, a);
-    size_t last = tl_page_catalog_count(cat);
-    if (first >= last) {
-        return 0;
-    }
-
-    const tl_page_meta_t* first_meta = tl_page_catalog_get(cat, first);
-    const tl_page_t* first_page = first_meta->page;
-    size_t first_lo = tl_page_lower_bound(first_page, a);
-    uint64_t total = (uint64_t)first_meta->count - (uint64_t)first_lo;
-
-    size_t interior_first = first + 1;
-    if (interior_first < last) {
-        total += tl_segment_page_prefix_sum(seg, interior_first, last);
-    }
-
-    return total;
-}
-
 #endif /* TL_SEGMENT_RANGE_H */

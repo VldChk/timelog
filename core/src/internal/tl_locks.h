@@ -38,12 +38,9 @@ typedef struct tl_lock_tracker {
     int depth;
 } tl_lock_tracker_t;
 
-/* Thread-local lock tracker */
-#if defined(TL_PLATFORM_WINDOWS)
-    extern __declspec(thread) tl_lock_tracker_t tl__lock_tracker;
-#else
-    extern __thread tl_lock_tracker_t tl__lock_tracker;
-#endif
+/* Thread-local lock tracker; the same macro as its definition in tl_sync.c
+ * (MinGW and clang-gnu are Windows without MSVC's __declspec(thread)). */
+extern TL_THREAD_LOCAL tl_lock_tracker_t tl__lock_tracker;
 
 /**
  * Record that a lock is being acquired.
@@ -105,7 +102,7 @@ TL_INLINE void tl_lock_release_check(tl_lock_id_t id) {
 #define TL_LOCK_WRITER(tl)    TL_LOCK(&(tl)->writer_mu, TL_LOCK_WRITER_MU)
 #define TL_UNLOCK_WRITER(tl)  TL_UNLOCK(&(tl)->writer_mu, TL_LOCK_WRITER_MU)
 
-/* Flush mutex - single flusher at a time */
+/* Flush mutex - one manifest publisher at a time: a flush or a compaction publish */
 #define TL_LOCK_FLUSH(tl)     TL_LOCK(&(tl)->flush_mu, TL_LOCK_FLUSH_MU)
 #define TL_UNLOCK_FLUSH(tl)   TL_UNLOCK(&(tl)->flush_mu, TL_LOCK_FLUSH_MU)
 
