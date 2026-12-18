@@ -968,7 +968,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   clause takes. Now the stop comes itself, with no note. A stop that the input raised after the first commit, which
   took the note of the rows committed, came as a copy with no note, raised from the stop that kept the note, when a
   `sys.monitoring` callback, a signal handler or another thread closed and reopened the log as `extend()` took it.
-  Now the note comes off the stop `extend()` raised, which comes itself (F-425).
+  Now the note comes off the stop `extend()` raised, which comes itself (F-425). On 3.13t, where every error counts
+  as held, a stop that must take the note comes as `TimelogError` raised from it, and that error gives way as any
+  other.
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the

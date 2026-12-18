@@ -64,16 +64,16 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   that false, so the error gives way to the rule's `TimelogError`, raised from it; that holds for "Timelog is
   closed" when code `extend()` ran before it stored a row, such as the input's `__iter__` or `len()` or
   `mostly_ordered`'s `__bool__`, closed the log too. A stop that is not an `Exception`, such as
-  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note. On 3.13t, where every error counts as held
-  (`docs/errors-and-retry-semantics.md`), a stop that must take the call's note comes as `TimelogError` raised from
-  it, which takes the note, and that error gives way as any other. An error that the input's close raises in place of
-  the call's takes the call's note only when the log was not reopened since the first commit, and none when the
-  call's own error took none. That check looks for a reopen and is the last; a close alone is last seen at the
-  input's end, as is any change for a call that returns. A change after the last check, such as a signal handler's as
-  the error leaves `extend()`, is not seen. An `extend()` on a log closed before the call raises "Timelog is closed"
-  before it reads a row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing
-  and raises `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument
-  input or of the timestamps: a reopen from one of those has every row checked against the new floor.
+  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note. On 3.13t, where every error counts as held (Write
+  API, `extend()`, below), a stop that must take the call's note comes as `TimelogError` raised from it, which takes
+  the note, and that error gives way as any other. An error that the input's close raises in place of the call's
+  takes the call's note only when the log was not reopened since the first commit, and none when the call's own error
+  took none. That check looks for a reopen and is the last; a close alone is last seen at the input's end, as is any
+  change for a call that returns. A change after the last check, such as a signal handler's as the error leaves
+  `extend()`, is not seen. An `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
+  row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing and raises
+  `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of
+  the timestamps: a reopen from one of those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
