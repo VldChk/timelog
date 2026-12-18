@@ -478,7 +478,7 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `busy_events` counts it. 1.4.0 raised `MemoryError`, which reads as nothing stored, so a retry doubled the write
   (F-263, `docs/errors-and-retry-semantics.md`).
 - The note of a plain `MemoryError` from `extend()` goes on a fresh `MemoryError` raised from it. CPython can hand
-  one `MemoryError` object to many calls, so 1.4.0's note on it reached later calls (F-264,
+  one `MemoryError` object to many calls, so a note on it would reach later calls (F-264,
   `docs/errors-and-retry-semantics.md`).
 - Another write's `TimelogBusyError` that a write's own code lets out comes as `TimelogError` raised from it. 1.4.0
   passed it on as the write's own, so rows never stored read as stored (F-265,
@@ -510,6 +510,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `docs/errors-and-retry-semantics.md`).
 - Such a stop that other code holds takes the steps of any held error: a copy with the call's note, raised from it,
   else `TimelogError` (F-275, `docs/errors-and-retry-semantics.md`).
+- On 3.13t every error counts as held, as that build cannot tell. So an error that must take the call's note, a
+  Ctrl-C or `SystemExit` too, comes as `TimelogError` raised from it, with the note. An `except Exception` clause
+  takes it. A plain `MemoryError` comes as a fresh one (`docs/errors-and-retry-semantics.md`).
 - An exception group that holds another write's `TimelogBusyError` at any depth comes as `TimelogError` raised from
   it, so `except* TimelogBusyError` never takes it (F-276). The facade's deletes take the C binding's notes core,
   so another `extend()`'s note on an error of a bound or a step goes, as from the C deletes, and run no code of a
@@ -938,21 +941,16 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   warning hook or another thread, returned normally with part of its rows or none: the rest went with the closed
   log. One whose log was closed after its last commit returned normally too. Now it raises `TimelogError` that names
   the lifecycle rule and the rows that went with the closed log. Another error after such a reopen, such as one of
-  its input, carried the note of the rows that went with the closed log; now it comes with no note. A reopen with
-  another `min_ts` after `extend()` read the input's floor and before the first commit, or during the check of a
-  sized input, stored rows below the new floor; now it stores nothing and raises. One before the floor is read, from
-  `mostly_ordered` or the first `len()`, has every row checked against the new floor (F-298, F-427).
+  its input, comes with no note, as in 1.4.0. A reopen with another `min_ts` after `extend()` read the input's floor
+  and before the first commit, or during the check of a sized input, stored rows below the new floor; now it stores
+  nothing and raises. One before the floor is read, from `mostly_ordered` or the first `len()`, has every row
+  checked against the new floor (F-298, F-427).
 - An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
-  signal handler or another thread, raised that error with the note of the rows that went with the closed log, or
-  as `TimelogBusyError` "All records were committed", with the reopened log empty; it checked only the close of a
-  generator input. Now it checks once more after it closes any input and raises the lifecycle rule's
-  `TimelogError`, raised from that error (F-423).
-- A warning hook that reopened the log as `extend()` closed its input went unseen when a signal handler's exception
-  cut the reopen short after its open, or when the reopen ran in code that the read of the stream's note ran: the
-  stream's error, or the hook's own, kept the note. Now the check compares the count of opens that the C stream
-  hands over, that of its first commit or of the commit that found the log closed, and the hook's error takes the
-  note the stream's error took, by the count the stream hands over with it: none after a close and a reopen since
-  the first commit. No code of the error's runs before it (F-423).
+  signal handler or another thread, raised that error with no note, or `TimelogBusyError` "All records were
+  committed", on the reopened, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from that error
+  (F-423).
+- An error that a warning hook raises as `extend()` closes its input takes the call's note only when the log was not
+  closed and reopened since the first commit (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
   payload's `__del__` reopened the log as `extend()` closed the input or released the rows it had not stored, raised
   "Timelog is closed" on an open, empty log. So did one whose sized input's `__iter__`, objects' `__len__` or
@@ -960,17 +958,12 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   handler or another thread reopened it as `extend()` took the error. Now each raises the lifecycle rule's
   `TimelogError`, raised from it (F-424).
 - An `extend()` whose stream's commit found the log closed, while another thread reopened it right then, could raise
-  "Timelog is closed" with no note on the open, empty log, its rows gone with the closed log: the stream read which
-  open it had found closed after the commit, without the log's lock, and saw the reopened one, or none. It reads it
-  with the closed state under the lock, at the commit, now, and raises the lifecycle rule's `TimelogError` (F-434).
-- A `KeyboardInterrupt` or `SystemExit` that the copy of `extend()`'s held input error raised after it closed and
-  reopened the log came as the `__cause__` of the lifecycle rule's `TimelogError`, which an `except Exception`
-  clause takes. Now the stop comes itself, with no note. A stop that the input raised after the first commit, which
-  took the note of the rows committed, came as a copy with no note, raised from the stop that kept the note, when a
-  `sys.monitoring` callback, a signal handler or another thread closed and reopened the log as `extend()` took it.
-  Now the note comes off the stop `extend()` raised, which comes itself (F-425). On 3.13t, where every error counts
-  as held, a stop that must take the note comes as `TimelogError` raised from it, and that error gives way as any
-  other.
+  "Timelog is closed" with no note on the open, empty log, its rows gone with the closed log. Now it raises the
+  lifecycle rule's `TimelogError` (F-434).
+- A `KeyboardInterrupt` or `SystemExit` that `extend()` raises after its log was closed and reopened comes itself,
+  with no note, as 1.4.0's did: an `except Exception` clause does not take it (F-425). On 3.13t, where every error
+  counts as held, a stop that must take the note comes as `TimelogError` raised from it, and that error gives way as
+  any other.
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the
@@ -1568,6 +1561,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - The free-threaded TSan job and every compat leg (the subinterpreter
   stress leg too) run the stress tests at full depth; only the wheel and
   packaging smoke runs set `TIMELOG_SHORT_STRESS=1`.
+- Each wheel's test, cibuildwheel's `test-command`, runs the suite but the
+  durability slice; tests-pr runs that slice from source on Linux, macOS and
+  Windows. 1.4.0's wheel test ran the whole suite (F-373).
 - The main-branch compatibility workflow runs the C stress group at full
   depth (`TL_TEST_GROUPS=stress TIMELOG_STRESS_TESTS=1 test_timelog`); `ctest`
   and the PR jobs run its short mode. No CI job ran the full depth before.
