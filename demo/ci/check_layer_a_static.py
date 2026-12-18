@@ -246,7 +246,8 @@ def check_op_lock_waits(rel: str, text: str) -> list[str]:
 # format in a variable or a macro, or another API that builds a list, passes: lex the call's arguments if that comes up.
 FT_LIST_BLOCK = ("#ifdef Py_GIL_DISABLED\n    if (n > 0) {\n        PyObject* list = PyList_New(0);\n"
                  "        if (list == NULL || PyList_Append(list, Py_None) < 0) {\n            Py_XDECREF(list);\n"
-                 "            return NULL;\n        }\n        PyObject* grown = PySequence_InPlaceRepeat(list, n);\n"
+                 "            return NULL;\n        }\n        if (n == 1) {\n            return list;\n        }\n"
+                 "        PyObject* grown = PySequence_InPlaceRepeat(list, n);\n"
                  "        Py_DECREF(list);\n        return grown;\n    }\n#endif\n    return ")
 SIZED_LIST = re.compile(
     rf"(?<!{re.escape(FT_LIST_BLOCK)})\bPyList_New\s*\((?!\s*0\s*\))"

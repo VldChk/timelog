@@ -299,8 +299,9 @@ static inline void tl_py_mutex_unlock(tl_py_mutex_t* m)
  * in place to n slots: PySequence_InPlaceRepeat's list_resize allocates the new item array before it changes the list
  * (CPython 3.13 to 3.16), so a failed allocation leaves the list whole. A row overwrites a None slot with
  * PyList_SET_ITEM and no DECREF, as None is immortal, and PyList_SetSlice drops the slots left. Appending every row
- * instead made next_batch 1.28 times as slow as 1.4.0's on 3.14t (F-435). GIL builds preallocate. *cap gets the slots
- * that tl_py_list_put fills in place.
+ * instead made next_batch 1.28 times as slow as 1.4.0's on 3.14t (F-435). A one-slot list is the [None] itself: the
+ * repeat would only take the list's critical section again. GIL builds preallocate. *cap gets the slots that
+ * tl_py_list_put fills in place.
  */
 static inline PyObject* tl_py_list_new(Py_ssize_t n, Py_ssize_t* cap)
 {
@@ -311,6 +312,9 @@ static inline PyObject* tl_py_list_new(Py_ssize_t n, Py_ssize_t* cap)
         if (list == NULL || PyList_Append(list, Py_None) < 0) {
             Py_XDECREF(list);
             return NULL;
+        }
+        if (n == 1) {
+            return list;
         }
         PyObject* grown = PySequence_InPlaceRepeat(list, n);
         Py_DECREF(list);
