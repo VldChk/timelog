@@ -5,7 +5,8 @@ py-ft-hooks); wheels never define it. TL_PY_TEST_DRAIN_HOLD_US makes the drain h
 the drainer being preempted there; TL_PY_TEST_INCREF_HOLD_US makes every handle-context incref wait that long first;
 TL_PY_TEST_CALL_HOLD_US stretches flush(), compact(), maint_step() and stop_maintenance() (detached, under the
 op token); TL_PY_TEST_WAIT_HOLD_US makes a waiter that just took core_lock or the op token keep it that long, detached.
-TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key.
+TL_PY_TEST_DICT_WALK_HOLD_US makes the config-dict walk wait that long after each key. TL_PY_TEST_SHUT_HOLD_US holds an
+extend() stream that long, detached, right after a commit found the log closed.
 Timelog._test_holds() counts the holds begun, so a test waits for the hold it needs instead of sleeping.
 Elsewhere the seam tests skip, or fail when TL_REQUIRE_TEST_HOOKS=1. The cheap no-hook smoke versions of the F-001
 tests are in test_free_threading.py.
@@ -894,3 +895,77 @@ def test_f005_a_reopen_inside_another_is_refused(compat_runtime, compat_package_
     assert t["a1"] - t["a0"] >= hold and t["b1"] < t["a0"] + hold, f"trigger not reached: {out}"
     assert out["won"] == {"first": "ok", "second": "Timelog initialization already in progress"}, out
     assert out["rows"] == 1, out
+
+
+_SHUT_REOPEN = dedent(
+    """
+    import faulthandler, json, os, threading, time
+    from timelog import Timelog, TimelogError
+    from timelog import _timelog
+
+    faulthandler.dump_traceback_later(50, exit=True)
+    HOLD = 1.0
+    out = {}
+    for shape in ("facade", "raw"):
+        log = Timelog(maintenance="disabled")
+        t = {}
+        base = Timelog._test_holds()
+
+        def other():                                # reopens while the stream is held after its commit (the seam)
+            while Timelog._test_holds() == base:
+                time.sleep(0.001)
+            t["r0"] = time.monotonic()
+            log.reopen()
+            t["r1"] = time.monotonic()
+
+        def rows():
+            for i in range(3000):
+                if i == 1500:
+                    log.close()                     # the stream's second commit finds the log closed
+                yield (i, None)
+
+        th = threading.Thread(target=other)
+        th.start()
+        os.environ["TL_PY_TEST_SHUT_HOLD_US"] = str(int(HOLD * 1e6))
+        t["x0"] = time.monotonic()
+        try:
+            (_timelog.Timelog.extend if shape == "raw" else Timelog.extend)(log, rows())
+            got = "returned"
+        except TimelogError as e:
+            got = [str(e), getattr(e, "__notes__", None), str(e.__cause__)]
+        t["x1"] = time.monotonic()
+        del os.environ["TL_PY_TEST_SHUT_HOLD_US"]
+        th.join()
+        out[shape] = {"got": got, "t": t, "holds": Timelog._test_holds() - base, "closed": log.closed,
+                      "rows": None if log.closed else len(log)}
+        if not log.closed:
+            log.close()
+    faulthandler.cancel_dump_traceback_later()
+    print(json.dumps({"out": out, "hold": HOLD}))
+    """
+)
+
+
+@pytest.mark.freethreading
+def test_f434_a_reopen_right_after_a_commit_found_the_log_closed_fails_the_extend(compat_runtime, compat_package_root):
+    """F-434 (b4-verify N-3), forced: an extend() input closes the log at row 1,500, so the stream's second commit finds
+    it closed; the seam holds the stream right there, detached, and another thread reopens the log in the hold. The
+    stream read the open it found closed after the hold, lock-free: the log was open again, so it took none, and
+    extend() raised "Timelog is closed" with no note on an open, empty log, the 1,024 rows gone with the closed log. It
+    reads that open with the closed state under core_lock now, at the commit, and raises the lifecycle rule's
+    TimelogError, raised from "Timelog is closed", through the facade and the raw extend(). Both builds: the hold is
+    detached; unforced, only a free-threaded build's other thread lands there, and the reopen's own order, its count
+    of opens before its closed state, was a second such window."""
+    _require_hooks(compat_runtime, free_threaded=False)
+    out = _run_child(_SHUT_REOPEN, compat_package_root)
+    hold = out["hold"]
+    for shape, o in out["out"].items():
+        t = o["t"]
+        # Trigger state: one hold, which the stream waited out, and the reopen ran inside it.
+        assert o["holds"] == 1 and t["x1"] - t["x0"] >= hold, f"trigger not reached: {out}"
+        assert t["r1"] - t["r0"] < hold / 2, f"trigger not reached: the reopen took half the hold {out}"
+        assert o["got"] != "returned", out
+        msg, notes, cause = o["got"]
+        assert msg.startswith("extend(): the log was closed and reopened during this call"), f"{shape}: {o}"
+        assert " the 1024 record(s) this call stored went with the closed log" in msg, f"{shape}: {o}"
+        assert (notes, cause, o["closed"], o["rows"]) == (None, "Timelog is closed", False, 0), f"{shape}: {o}"

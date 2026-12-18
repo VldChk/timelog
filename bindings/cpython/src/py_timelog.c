@@ -1254,15 +1254,17 @@ tl_py_prenote_large_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
     }
 }
 
+/* shut: as tl_py_lock_writable_at's, on the path of n <= TL_PY_NOTE_CHUNK, which an extend() stream's chunk of 1,024
+ * takes (F-434). */
 static int
-tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
-                       tl_py_handle_ctx_t** out_hctx)
+tl_py_prenote_and_lock_at(PyTimelog* self, PyObject* const* objs, size_t n,
+                          tl_py_handle_ctx_t** out_hctx, uint64_t* shut)
 {
     if (n > TL_PY_NOTE_CHUNK) {
         return tl_py_prenote_large_and_lock(self, objs, n, out_hctx);
     }
     for (int grow = 0;; grow = 1) {   /* at most twice: grow == 1 never returns TL_EBUSY */
-        if (tl_py_lock_writable(self, 1) < 0) {
+        if (tl_py_lock_writable_at(self, 1, shut) < 0) {
             return -1;
         }
         tl_py_handle_ctx_t* hctx = tl_py_own_handle_ctx_locked(self);
@@ -1288,6 +1290,13 @@ tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
             return -1;
         }
     }
+}
+
+static int
+tl_py_prenote_and_lock(PyTimelog* self, PyObject* const* objs, size_t n,
+                       tl_py_handle_ctx_t** out_hctx)
+{
+    return tl_py_prenote_and_lock_at(self, objs, n, out_hctx, NULL);
 }
 
 /* F-336: the drain at the end of append(), bulk_append(), extend() and the deletes. A Ctrl-C pending there would raise
@@ -3125,7 +3134,7 @@ error_seq:
     uint32_t flags = mostly_ordered ? TL_APPEND_HINT_MOSTLY_IN_ORDER : 0;
     uint64_t opens = 0;     /* F-298: the open the first commit went to; 0 before it */
     int reopened = 0;       /* F-298: a commit found the log reopened and stored nothing */
-    uint64_t shut = 0;      /* F-424: the open a commit found closed */
+    uint64_t shut = 0;      /* F-424, F-434: the open a commit found closed, read under core_lock */
     /* F-298: the facade's check reads it at the first row too. The rows are checked against it: a reopen with
      * another floor meets the next commit's check, which names the rule, not a row's ValueError. */
     long long floor0 = tl_py_floor_now(self);
@@ -3161,7 +3170,7 @@ error_seq:
         if (n == chunk_cap) {
             tl_status_t st;
             tl_py_handle_ctx_t* hctx = NULL;
-            if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
+            if (tl_py_prenote_and_lock_at(self, objs, n, &hctx, &shut) < 0) {
                 goto error_lock;
             }
             reopened = tl_py_reopened_locked(self, &opens, floor0);   /* F-298: then this chunk stores nothing */
@@ -3204,7 +3213,7 @@ error_seq:
     if (n > 0) {
         tl_status_t st;
         tl_py_handle_ctx_t* hctx = NULL;
-        if (tl_py_prenote_and_lock(self, objs, n, &hctx) < 0) {
+        if (tl_py_prenote_and_lock_at(self, objs, n, &hctx, &shut) < 0) {
             goto error_lock;
         }
         reopened = tl_py_reopened_locked(self, &opens, floor0);   /* F-298 */
@@ -3245,9 +3254,14 @@ error_seq:
     }
     Py_RETURN_NONE;
 
-error_lock:   /* F-424: a commit found the log closed, before the release below runs code that can reopen it */
-    shut = atomic_load_explicit(&self->closed, memory_order_acquire)
-        ? atomic_load_explicit(&self->opens, memory_order_acquire) : 0;
+error_lock:   /* F-424, F-434: a commit found the log closed; shut is that open, read under core_lock */
+#ifdef TL_PY_MODULE_TEST_HOOKS
+    /* Test seam (F-434): TL_PY_TEST_SHUT_HOLD_US holds the stream here that long, detached, as if preempted right after
+     * its commit found the log closed, so another thread's reopen lands before the checks below. */
+    Py_BEGIN_ALLOW_THREADS
+    tl_py_test_hold_env("TL_PY_TEST_SHUT_HOLD_US");
+    Py_END_ALLOW_THREADS
+#endif
 error_stream:
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
