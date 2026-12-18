@@ -240,12 +240,13 @@ def check_op_lock_waits(rel: str, text: str) -> list[str]:
 
 # F-295: free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, can crash the process when the list's item array
 # cannot be allocated (py_compat.h says how), and a "[" in a Py_BuildValue or call format is PyList_New(n) (do_mklist in
-# modsupport.c). A list starts empty and takes appends; the one sized call is tl_py_list_new's, straight after it zeroes
-# n on those builds. ponytail: any string literal up to the statement's ";" or "{" counts as the call's format, and
+# modsupport.c). A list starts empty and takes appends, or is tl_py_list_new's: [None] * n on those builds, and its one
+# sized call, straight after that block, on the others (F-435). ponytail: any string literal up to the statement's ";" or "{" counts as the call's format, and
 # character literals are not lexed; a format in a variable or a macro, or another API that builds a list, passes: lex
 # the call's arguments if that comes up.
 SIZED_LIST = re.compile(
-    r"(?<!#ifdef Py_GIL_DISABLED\n    n = 0;\n#endif\n    \*cap = n;\n    return )\bPyList_New\s*\((?!\s*0\s*\))"
+    r"(?<!PySequence_Repeat\(one, n\);\n        Py_DECREF\(one\);\n        return list;\n    }\n#endif\n    return )"
+    r"\bPyList_New\s*\((?!\s*0\s*\))"
     r'|\b(?:Py_BuildValue|PyObject_Call(?:Function|Method))\s*\((?:[^;{"]|"(?:[^"\\]|\\.)*")*?"(?:[^"\\\[]|\\.)*\[')
 
 

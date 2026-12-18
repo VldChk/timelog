@@ -3333,11 +3333,11 @@ def test_f308_an_iterator_bounded_at_ts_max_prints_its_end():
 # One allocation failure at a time inside next_batch(n) and inside a PageSpanIter's next(), in a child. The sweep is
 # every allocation of the call from the last preallocated row on: total() finds the call's allocation count.
 _F307_SCRIPT = textwrap.dedent("""
-    import json, sysconfig, _testcapi
+    import json, _testcapi
     from timelog import Timelog
 
     ROWS = 20000
-    N = 40 if sysconfig.get_config_var("Py_GIL_DISABLED") else 5000   # a GIL build appends from row 4,097 on
+    N = 5000   # next_batch() appends from row 4,097 on, on every build (F-435)
 
     def batch(log, fresh, n, k):
         it = log.all()
@@ -3397,7 +3397,7 @@ _F307_SCRIPT = textwrap.dedent("""
         log.flush()
         fresh = [o for _, o in log.all()]
         out = {"next_batch": {}, "views": {}}
-        first = 0 if N < 4096 else total(batch, log, fresh, 4096) - 2
+        first = total(batch, log, fresh, 4096) - 2   # the allocations before the appends
         for read, name, ks in ((batch, "next_batch", range(first, total(batch, log, fresh, N))),
                                (spans, "views", range(total(spans, log, fresh, 0)))):
             for k in ks:
@@ -3411,8 +3411,8 @@ _F307_SCRIPT = textwrap.dedent("""
 
 
 def test_f307_a_reader_closes_when_an_allocation_fails_after_its_cursor_moved():
-    """F-307: next_batch() fetches a row from the iterator and then stores it: past the 4,096 preallocated slots, and
-    for every row on a free-threaded build, by an append that can fail. The call then dropped the rows it had fetched
+    """F-307: next_batch() fetches a row from the iterator and then stores it: past the 4,096 preallocated slots, by
+    an append that can fail, on every build since F-435. The call then dropped the rows it had fetched
     and raised MemoryError with the iterator open and advanced, so a caller who caught the error and read on got the
     rows after a gap. A PageSpanIter did the same when the span object could not be allocated: a page of rows passed
     over. Both now close, as a failed row always did, and reading on yields nothing. A failure before the cursor moved
