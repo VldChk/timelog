@@ -1057,8 +1057,12 @@ int tl_py_lock_checked(PyTimelog* self)
  * calls never overlap (the engine's single-writer rule). Readers take plain
  * core_lock and never wait for a long call. Returns 0 with core_lock held, or
  * -1 on a closed log with no lock held (the exception set if raise_closed).
+ * Then *shut, when shut is not NULL, is the log's count of opens, read with
+ * its closed state under core_lock: the open it found closed. A reopen counts
+ * its open and clears that state in one hold, so no reader of the two under
+ * core_lock sees one change without the other (F-424, F-434).
  */
-static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
+static int tl_py_lock_writable_at(PyTimelog* self, int raise_closed, uint64_t* shut)
 {
     if (TL_PY_FORKED(self)) {   /* a write or close() in a fork child: before core_lock and the op token (F-030) */
         if (raise_closed) {
@@ -1069,6 +1073,9 @@ static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
     TL_PY_LOCK(self);
     for (;;) {
         if (self->closed || self->tl == NULL) {
+            if (shut != NULL) {
+                *shut = atomic_load_explicit(&self->opens, memory_order_relaxed);
+            }
             TL_PY_UNLOCK(self);
             if (raise_closed) {
                 TL_PY_RAISE_STATUS_FMT(self, TL_ESTATE, "Timelog is closed");
@@ -1082,6 +1089,11 @@ static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
         TL_PY_WAIT_FREE(self->op_lock);
         TL_PY_LOCK(self);
     }
+}
+
+static int tl_py_lock_writable(PyTimelog* self, int raise_closed)
+{
+    return tl_py_lock_writable_at(self, raise_closed, NULL);
 }
 
 /*
@@ -3296,14 +3308,28 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
 static PyObject*
 PyTimelog__extend(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
-    CHECK_CLOSED(self);
     uint64_t v[TL_PY_STAKE_N];
     if (nargs != 3) {
         PyErr_Format(PyExc_TypeError, "_extend() takes exactly 3 arguments (%zd given)", nargs);
         return NULL;
     }
+    if (tl_py_stake_get(args[2], v) < 0) {
+        return NULL;
+    }
+    /* F-424: code the facade ran first, such as a sized input's __iter__ in its check, the objects' __len__ or
+     * mostly_ordered's __bool__, closed the log. "Timelog is closed" leaves the stake as a commit that finds the log
+     * closed does: the open it found closed, no rows, so the facade's check sees a reopen as it takes the error. */
+    if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
+        atomic_load_explicit(&self->tl, memory_order_acquire) == NULL) {
+        uint64_t shut = 0;
+        if (tl_py_lock_writable_at(self, 1, &shut) < 0) {
+            tl_py_stake_put(args[2], shut, 0, 0, 0);
+            return NULL;
+        }
+        TL_PY_UNLOCK(self);   /* reopened meanwhile: the stream checks the rule as it commits */
+    }
     int mostly_ordered = PyObject_IsTrue(args[1]);
-    if (mostly_ordered < 0 || tl_py_stake_get(args[2], v) < 0) {
+    if (mostly_ordered < 0) {
         return NULL;
     }
     return tl_py_extend(self, args[0], mostly_ordered, args[2]);

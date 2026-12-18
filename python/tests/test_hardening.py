@@ -4876,6 +4876,74 @@ def test_f423_a_hook_s_error_after_a_close_a_reopen_and_a_close_takes_no_note(ho
     assert log.closed
 
 
+@pytest.mark.parametrize("where", ["rows_iter", "objects_len", "mostly_ordered"])
+def test_f424_a_reopen_as_extend_takes_timelog_is_closed_from_before_its_stream_fails_the_extend(where):
+    """F-424, b4-verify N-2: code that extend() runs before the C stream, a sized input's __iter__ in the facade's check,
+    the objects' __len__ or mostly_ordered's __bool__, closed the log, so the C _extend raised "Timelog is closed" and
+    left no stake; a sys.monitoring callback that reopened the log as extend() took that error left it on an open log.
+    Now the error leaves the stake as a commit that finds the log closed does, and extend() raises the lifecycle rule's
+    TimelogError with no rows stored, raised from it."""
+    log = Timelog(maintenance="disabled")
+
+    class Rows:   # one argument, sized: the facade's check iterates it
+        def __len__(self):
+            return 3
+
+        def __iter__(self):
+            log.close()
+            return iter([(1, None), (2, None), (3, None)])
+
+    class Objects:   # the two-argument form's objects: the facade reads their len()
+        def __len__(self):
+            log.close()
+            return 3
+
+        def __iter__(self):
+            return iter([None] * 3)
+
+    class Ordered:
+        def __bool__(self):
+            log.close()
+            return True
+
+    def change():
+        log.reopen()
+        return "reopened"
+
+    with _as_extend_takes(_timelog.TimelogError, change) as ran, pytest.raises(_timelog.TimelogError) as ei:
+        if where == "rows_iter":
+            log.extend(Rows())
+        elif where == "objects_len":
+            log.extend([1, 2, 3], Objects())
+        else:
+            log.extend([(1, None)], mostly_ordered=Ordered())
+    assert ran == ["reopened"], "the callback did not run as extend() took the error"
+    assert re.match(_F298_REOPENED.format(0), str(ei.value)), str(ei.value)
+    assert (str(ei.value.__cause__), log.closed, len(log)) == ("Timelog is closed", False, 0)
+    log.close()
+
+
+def test_f424_a_log_closed_before_extend_keeps_the_facade_s_timelog_is_closed():
+    """F-424, no false positive: a log closed before extend() is called raises the facade's own "Timelog is closed"
+    from its entry check, before any row is read; that error is not one extend() takes, so a callback that would reopen
+    the log as extend() takes an error does not run, and the error and the closed log stand."""
+    log = Timelog(maintenance="disabled")
+    log.close()
+    read = []
+
+    def rows():
+        read.append(1)
+        yield (1, None)
+
+    def change():
+        log.reopen()
+        return "reopened"
+
+    with _as_extend_takes(_timelog.TimelogError, change) as ran, pytest.raises(_timelog.TimelogError) as ei:
+        log.extend(rows())
+    assert (str(ei.value), ei.value.__cause__, read, ran, log.closed) == ("Timelog is closed", None, [], [], True)
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 

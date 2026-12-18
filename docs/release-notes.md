@@ -955,8 +955,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   the first commit. No code of the error's runs before it (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
   payload's `__del__` reopened the log as `extend()` closed the input or released the rows it had not stored, raised
-  "Timelog is closed" on an open, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from it
-  (F-424).
+  "Timelog is closed" on an open, empty log. So did one whose sized input's `__iter__`, objects' `__len__` or
+  `mostly_ordered`'s `__bool__` closed the log before the stream ran, when a `sys.monitoring` callback, a signal
+  handler or another thread reopened it as `extend()` took the error. Now each raises the lifecycle rule's
+  `TimelogError`, raised from it (F-424).
 - A `KeyboardInterrupt` or `SystemExit` that the copy of `extend()`'s held input error raised after it closed and
   reopened the log came as the `__cause__` of the lifecycle rule's `TimelogError`, which an `except Exception`
   clause takes. Now the stop comes itself, with no note. A stop that the input raised after the first commit, which
