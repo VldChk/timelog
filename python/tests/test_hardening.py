@@ -4688,6 +4688,46 @@ def test_f425_a_stop_that_the_copy_raises_after_its_reopen_comes_itself(stop, ra
     log.close()
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["unbound", "held"])
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_f425_a_stop_the_c_stream_noted_loses_its_note_in_place_when_extend_finds_a_reopen(stop, held):
+    """F-425, b4-verify N-4: after extend()'s first commit its input raised a KeyboardInterrupt or SystemExit, and the C
+    stream put the note of the 1,024 rows on it in place, or on a copy of its own when other code held the stop; a
+    sys.monitoring callback closed and reopened the log as extend() took it. The facade's check, in whose frame the
+    stop counts as held, settled it as a copy with no note, raised from the stop that kept the note, which a traceback
+    prints. The note comes off the stream's own error in place now: a stop the input raised unbound comes itself, one
+    that other code holds as the stream's copy, raised from it, and neither carries a note. 3.13t makes no copy."""
+    if sysconfig.get_config_var("Py_GIL_DISABLED") and sys.version_info < (3, 14):
+        pytest.skip("3.13t makes no copy: every object counts as shared there")
+    log = Timelog(maintenance="disabled")
+    kept = []
+
+    def change():
+        stored = len(log)
+        log.close()
+        log.reopen()
+        return stored
+
+    def gen():
+        yield from ((i, None) for i in range(1100))
+        if held:
+            kept.append(stop("the input's stop"))   # other code holds it: the C stream notes a copy of its own
+            raise kept[0]
+        raise stop("the input's stop")
+
+    with _as_extend_takes(stop, change) as ran, pytest.raises(stop) as ei:
+        log.extend(gen())
+    assert ran == [1024], "the callback did not run once the C stream had stored the first chunk"
+    assert (str(ei.value), getattr(ei.value, "__notes__", None) or None) == ("the input's stop", None)
+    if held:
+        assert (ei.value is kept[0], ei.value.__cause__ is kept[0]) == (False, True)
+        assert getattr(kept[0], "__notes__", None) is None
+    else:
+        assert ei.value.__cause__ is None, "a copy came, raised from the stop that keeps the note"
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
 @pytest.mark.parametrize("at", [1500, 10], ids=["after_the_first_commit", "before_it"])
 def test_f424_a_reopen_in_the_release_of_the_chunk_a_commit_found_closed_fails_the_extend(at, raw):

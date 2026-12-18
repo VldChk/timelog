@@ -871,10 +871,14 @@ static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
  *   SystemExit, raised in the copy takes the error's place and the same steps
  *   once (F-275; sig: exc is that error, so what its copy raises goes on the
  *   TimelogError).
+ * - sig TL_PY_MINE: exc is the error an extend()'s C stream raised and held
+ *   alone, its own or its own copy, so it changes in place, though the
+ *   facade's frame holds it now (F-425, tl_py_settle).
  * The notes go in a new list, never edited in place: a copy shares the list.
  * No internal lock is held: the copy runs Python code. Steals exc; returns
  * the error to raise.
  */
+#define TL_PY_MINE 2
 static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject* own, int sig)
 {
     Py_ssize_t visits = TL_PY_GROUP_VISITS;
@@ -929,7 +933,7 @@ static PyObject* tl_py_renote(tl_py_module_state_t* st, PyObject* exc, PyObject*
     if (change && Py_IS_TYPE(exc, (PyTypeObject*)PyExc_MemoryError)) {
         err = tl_py_made(PyObject_CallNoArgs(PyExc_MemoryError), keep, &exc);   /* F-264 */
     } else if (change) {
-        if (known && tl_py_unshared(exc)) {
+        if (known && (sig == TL_PY_MINE || tl_py_unshared(exc))) {
             err = Py_NewRef(exc);
         } else if (known) {
             err = tl_py_copy(st, exc);
@@ -2912,15 +2916,16 @@ tl_py_raise_closed_under_extend(PyTimelog* self, size_t committed)
 
 /* F-423: the facade's stake, a bytearray of TL_PY_STAKE_N uint64_t, where its extend() keeps what a reopen after the C
  * stream's checks makes false: the open the call's rows went to, or the one a commit found closed; the count of the
- * rows stored; and the count the error's note gives, none after a reopen since the first commit, which an error that
- * takes the error's place takes (_renote, b4-verify N-1). Zero when the stream's error states no count of rows that a
- * reopen can make false. Code that reaches the facade's frame could resize it: one of another size takes nothing and
- * gives zero. */
-#define TL_PY_STAKE_N 3
+ * rows stored; the count the error's note gives, none after a reopen since the first commit, which an error that takes
+ * the error's place takes (_renote, b4-verify N-1); and the address of the error when only the stream held it as it
+ * raised it, so its own note can come off it in place (F-425, _settle). Zero when the stream's error states no count
+ * of rows that a reopen can make false. Code that reaches the facade's frame could resize it: one of another size takes
+ * nothing and gives zero. */
+#define TL_PY_STAKE_N 4
 
-static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed, size_t note)
+static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed, size_t note, uintptr_t mine)
 {
-    uint64_t v[TL_PY_STAKE_N] = {opens, (uint64_t)committed, (uint64_t)note};
+    uint64_t v[TL_PY_STAKE_N] = {opens, (uint64_t)committed, (uint64_t)note, (uint64_t)mine};
     if (stake != NULL) {
         TL_PY_OBJ_LOCK(stake);
         if (PyByteArray_GET_SIZE(stake) == (Py_ssize_t)sizeof v) {
@@ -2950,12 +2955,21 @@ static int tl_py_stake_get(PyObject* stake, uint64_t v[TL_PY_STAKE_N])
 /* F-298, F-423, F-425: the error pending of an extend() whose log was closed and reopened after the error took its
  * note or stated its outcome: the note, "All records were committed" or "Timelog is closed" no longer holds. An
  * Exception gives way to the lifecycle rule's error, raised from it; CPython's shared MemoryError takes no cause
- * (F-264). A stop, such as KeyboardInterrupt or SystemExit, comes itself, with no note: an except Exception clause
- * does not take it. Returns NULL, the error set. */
-static PyObject* tl_py_settle(PyTimelog* self, size_t committed)
+ * (F-264). A stop, such as KeyboardInterrupt or SystemExit, loses its note: an except Exception clause does not take
+ * it. It loses it in place, and comes itself, when only this code holds it, or when mine says it is the error the C
+ * stream raised and held alone (the facade's _settle, b4-verify N-4); else a copy that only this code holds comes with
+ * no note, raised from it, as tl_py_renote has it, and its __cause__ keeps the note. Returns NULL, the error set. */
+static PyObject* tl_py_settle(PyTimelog* self, size_t committed, int mine)
 {
     if (!PyErr_ExceptionMatches(PyExc_Exception)) {
-        return tl_py_not_own(self, 0);
+        if (!mine) {
+            return tl_py_not_own(self, 0);
+        }
+        PyObject* exc = PyErr_GetRaisedException();
+        tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
+        PyErr_Clear();   /* no module state: no busy error of ours to convert */
+        PyErr_SetRaisedException(tl_py_renote(st, exc, NULL, TL_PY_MINE));
+        return NULL;
     }
     PyObject* noted = PyErr_GetRaisedException();
     tl_py_raise_closed_under_extend(self, committed);
@@ -3208,7 +3222,7 @@ error_seq:
     }
     /* Every record of the stream is committed now, so the message is true, until a reopen: the facade checks (F-423). */
     if (busy_seen) {
-        tl_py_stake_put(stake, opens, committed, committed);
+        tl_py_stake_put(stake, opens, committed, committed, 0);
     }
     if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
@@ -3249,9 +3263,14 @@ error_stream:
      * this is the facade's to check, after its input's close (F-423). */
     uint64_t at = shut != 0 ? shut : note > 0 ? opens : 0;
     if (at != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != at) {
-        return tl_py_settle(self, committed);
+        return tl_py_settle(self, committed, 0);
     }
-    tl_py_stake_put(stake, at, committed, note);
+    /* F-425: an error only the stream holds is its own, noted in place or its own copy: the facade's check can take
+     * the note off it in place, by its address. */
+    PyObject* exc = PyErr_GetRaisedException();
+    uintptr_t mine = exc != NULL && tl_py_unshared(exc) ? (uintptr_t)exc : 0;
+    PyErr_SetRaisedException(exc);
+    tl_py_stake_put(stake, at, committed, note, mine);
     return NULL;
 }
 
@@ -4052,7 +4071,7 @@ PyTimelog__settle(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
         Py_RETURN_NONE;
     }
     PyErr_SetRaisedException(Py_NewRef(args[0]));
-    return tl_py_settle(self, (size_t)v[1]);
+    return tl_py_settle(self, (size_t)v[1], v[3] != 0 && v[3] == (uint64_t)(uintptr_t)args[0]);
 }
 
 /* _foreign(err): tl_py_foreign for the facade, which raises TimelogError from err when it is true, as tl_py_renote
