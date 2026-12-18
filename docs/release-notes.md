@@ -4,14 +4,16 @@ What each release changed. A release's entry starts with what its upgrade asks
 of you. Deeper behavior contracts live in `docs/python-api.md`, `docs/configuration.md`, and
 `docs/performance.md`.
 
-## 1.5.0 (unreleased, tagged by the owner)
+## 1.5.0
 
 Focus: the correctness, concurrency and performance fixes from the October 2026
 review of 1.4.0.
 
-Validation matrix green: the full tier of `demo/ci/validate_matrix.py` ran on a
-private commit. This tag's commit is its twin: their trees differ only in `lab/`
-(`docs/testing-and-ci.md`).
+Validation matrix green: the rigor tier of `demo/ci/validate_matrix.py`, the full
+tier with long oracle, fuzz and durability budgets, ran on a private commit with
+every leg but two: mutation testing, which moves to 2.0, and perf, in whose place
+`benchmarks/ab.py` compared this release with 1.4.0. This tag's commit is its
+twin: their trees differ only in `lab/` (`docs/testing-and-ci.md`).
 
 Performance against 1.4.0, on one machine (tables, conditions and the comparison
 with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
@@ -269,23 +271,25 @@ since every capture held that lock already. No call, status or result changes, s
 
 ### Windows, macOS and arm64
 
-Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit a6343d2a on the other
-platforms on 11 Dec 2026, for pull request #26: run 48849546718 of `tests-pr.yml` and the runs beside it. Two fixes
-changed what the package does after that commit and have not run there: F-369's clock call and Apple compile
-flag, and F-377's hint for a `datetime.date` timestamp.
+Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit d185f1d4 on the other
+platforms on 18 Dec 2026, for pull request #26: run 50246875916 of `tests-pr.yml` and the runs beside it. Later
+commits change only the documentation.
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
-  benchmark methodology jobs passed.
+  benchmark methodology jobs passed. One core test fails now and then on these runners, as it did on 3.13 and
+  3.15 in earlier runs (F-394): `f104_switch_beside_readers` needs its reader threads to finish a scan before
+  the writer stops, and Windows can start them late. No outcome of the library failed.
 - These builds compile the mutex owner check as a relaxed atomic (F-035) and `TL_ASSERT`'s string under `/WX`
   (F-040). MSVC Release builds compile without a C4702 pragma (F-112) and an `<intrin.h>` include (F-117).
 - On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at 4,294,967,295 ms waits 49.7 days, not forever (F-036).
   The Windows jobs ran its test, which waits at that value and ends at a signal. No run waits the 49.7 days.
 - macOS on Apple silicon: the test jobs on 3.12 to 3.15 built the binding without `_POSIX_C_SOURCE`, as F-258
-  changed, and passed the C tests. The Python tests passed on 3.13 and 3.15.
-- On macOS 3.12 and 3.14 one test failed, the durability slice, at one timing bound of its harness. It expected a
-  0.1 ms timer's Ctrl-C to stop a stream before its half; macOS's timer landed later. No single stop is judged now:
-  the slice counts the stops before the input's end, and its floor fails a stream that always runs to its end.
+  changed, and passed the C tests and the Python tests.
+- macOS's timer signal lands late, and two timing bounds of the durability slice, a harness in the Python tests,
+  failed there in earlier runs. The slice now counts a stream's Ctrl-C stops before the input's end, not one stop
+  before its half. In Release builds on macOS it holds no floor on how many timer Ctrl-Cs land inside a call
+  (F-393); each one that lands is still checked.
 - Linux on arm64: the test jobs on 3.13 and 3.14t passed natively, and so did the cp314t aarch64 wheel's build and
   tests.
 

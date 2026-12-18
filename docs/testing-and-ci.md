@@ -61,11 +61,12 @@ Current release support gates:
 ## Local Validation Matrix
 
 `demo/ci/validate_matrix.py` builds and runs every suite on every interpreter and
-sanitizer. A release's "validation matrix green" means its full tier on the private tip,
+sanitizer. A release's "validation matrix green" means a tier of it on the private tip,
 before `lab/` is filtered out: only there do the lab legs and the mutation leg run. On a
-pushed commit the full tier gives SKIP for those three legs and exits 3, by design. The
-release note says that the full tier ran on a private commit whose tree differs from the
-tag's only in `lab/`.
+pushed commit the full tier gives SKIP for those three legs and exits 3, by design. For
+1.5.0 the rigor tier ran every leg but mutation, which moves to 2.0, and perf, in whose
+place `benchmarks/ab.py` compared the release with 1.4.0. The release note says that the
+tier ran on a private commit whose tree differs from the tag's only in `lab/`.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static, durability
