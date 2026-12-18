@@ -31,6 +31,7 @@ import sys
 import sysconfig
 import textwrap
 import threading
+import traceback
 
 import pytest
 
@@ -4952,6 +4953,47 @@ def test_f424_a_reopen_as_extend_takes_timelog_is_closed_from_before_its_stream_
     assert re.match(_F298_REOPENED.format(0), str(ei.value)), str(ei.value)
     assert (str(ei.value.__cause__), log.closed, len(log)) == ("Timelog is closed", False, 0)
     log.close()
+
+
+@pytest.mark.parametrize("where", ["rows_iter", "objects_len", "mostly_ordered"])
+def test_f424_a_close_with_no_reopen_from_before_extend_s_stream_keeps_timelog_is_closed(where):
+    """F-424, b4-verify N-2 and its probe P7: the same code closes the log before the C stream and nothing reopens it.
+    The stake that "Timelog is closed" leaves names the open the log still counts, so the facade's last check finds no
+    reopen: the error stands as the C _extend raised it, with no note and no cause, and the log stays closed."""
+    log = Timelog(maintenance="disabled")
+
+    class Rows:
+        def __len__(self):
+            return 3
+
+        def __iter__(self):
+            log.close()
+            return iter([(1, None), (2, None), (3, None)])
+
+    class Objects:
+        def __len__(self):
+            log.close()
+            return 3
+
+        def __iter__(self):
+            return iter([None] * 3)
+
+    class Ordered:
+        def __bool__(self):
+            log.close()
+            return True
+
+    with pytest.raises(_timelog.TimelogError) as ei:
+        if where == "rows_iter":
+            log.extend(Rows())
+        elif where == "objects_len":
+            log.extend([1, 2, 3], Objects())
+        else:
+            log.extend([(1, None)], mostly_ordered=Ordered())
+    assert (str(ei.value), ei.value.__cause__, getattr(ei.value, "__notes__", None)) == (
+        "Timelog is closed", None, None)
+    assert "_CTimelog._extend(" in (traceback.extract_tb(ei.value.__traceback__)[-1].line or "")
+    assert log.closed
 
 
 def test_f424_a_log_closed_before_extend_keeps_the_facade_s_timelog_is_closed():
