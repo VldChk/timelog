@@ -28,10 +28,10 @@ through the Python facade, on CPython 3.13.12. A ratio below 1 means v1.5.0 is f
 | `range(t1, t2)`, random keys | ns per iterator, no record read | 823.0 | 734.9 | 0.89 | 0.97 |
 
 Provenance: AMD Ryzen AI 7 PRO 350, Linux x86_64, power-saver profile with a 2 GHz cap, main thread on core 12 and the
-maintenance worker on core 14, CPython 3.13.12 and 3.14.3t, 2026-11-09, v1.5.0 at commit `28d6c90`. Each side ran the
+maintenance worker on core 14, CPython 3.13.12 and 3.14.3t, 2026-11-09, v1.5.0's tree of that day. Each side ran the
 harness interleaved, five times on 3.13 and three on 3.14t; a figure is the median of those medians, and the largest
 spread (interquartile range over median) of any row is 0.03 on 3.13 and 0.04 on 3.14t. The harness's own line, its
-paths shortened: `harness commit 28d6c90, timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12,
+paths shortened and its commit left out: `timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12,
 Linux x86_64, CPU AMD Ryzen AI 7 PRO 350 w/ Radeon 860M, pinned core 12, date 2026-11-09, command python3
 demo/bench_api.py --cpu 12, N=200000, median of 10 runs, 3 warm-ups`. The cap slows every row; the machine runs faster
 without it, so read the ratios first. Compare another table with these only when its provenance matches.
@@ -44,7 +44,7 @@ A single `append()` reads three ways, and all three are true:
 - With another log alive in the process, as in this table, v1.5.0 is 8 to 11 % slower. Each write registers its
   payload in the same lock hold as the engine insert.
 - While a log's payload table grows into memory the process has not used, v1.5.0 is faster: `benchmarks/ab.py`'s
-  `py_append`, a manual log of 200,000 distinct payloads, 15 rounds at `dbb12727` on 18 Dec 2026 on cores 12 and 14
+  `py_append`, a manual log of 200,000 distinct payloads, 15 rounds on this release's code on 18 Dec 2026, on cores 12 and 14
   under the balanced platform profile, reads 0.83 on 3.13 and 0.91 on 3.14t. 1.4.0's
   larger payload table takes page faults there. A loop over existing timestamps measured 295 ns at 0.057 faults per
   append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
@@ -65,8 +65,8 @@ list at its size, they read 1.04 and 1.02. By callgrind with a fixed hash seed t
 v1.4.0's instructions on 3.14t. Per row, a batch of 4,096 reads 1.015 on 3.14t and 0.998 on 3.13 by
 `benchmarks/ab.py`'s `py_next_batch`. Each process builds a manual log of 200,000 rows as `benchmarks/micro.py` does,
 flushed and compacted, and takes the best of five loops of 100,000 `next_batch(1)` calls, or 20,000 `next_batch(8)`,
-each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, at `dbb12727` on 18 Dec
-2026 under the balanced profile. A figure is the median; the one-row figure's spread, 0.115, is over the 0.10 that
+each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, on this release's code on
+18 Dec 2026 under the balanced profile. A figure is the median; the one-row figure's spread, 0.115, is over the 0.10 that
 `ab.py` counts as noise.
 
 `bulk_append` against the other two ways to write records, v1.5.0, from the table above:
@@ -144,8 +144,8 @@ The structures:
 | memory | bytes per record | 96.4 | 48.3 | 170.3 | 88.2 | 96.9 |  |
 
 Provenance: AMD Ryzen AI 7 PRO 350, Linux x86_64, power-saver profile with a 2 GHz cap, cores 12 and 14, CPython 3.13.12,
-`sortedcontainers` 2.4.0, 2026-11-09, v1.5.0 at commit `28d6c90`. The harness's own line, its paths shortened: `harness
-commit 28d6c90, timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12, Linux x86_64, CPU AMD Ryzen AI
+`sortedcontainers` 2.4.0, 2026-11-09, v1.5.0's tree of that day. The harness's own line, its paths shortened and its
+commit left out: `timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12, Linux x86_64, CPU AMD Ryzen AI
 7 PRO 350 w/ Radeon 860M, pinned core 12,14, date 2026-11-09, command python3 demo/compare_baselines.py --json ...,
 1000000 records, the minimum of 3 runs`. These figures hold on CPython 3.13. One run per cell on 3.14.3t gives the same
 winner on every row at other ratios: two lists lead `append` 2.2 times and `range` 4.4 times, and timelog leads `live`

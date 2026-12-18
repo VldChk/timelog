@@ -5,7 +5,7 @@ path: v1.5.0 first, then the v1.3 run that introduced it.
 
 ## Results on v1.5.0 (2026-11-09)
 
-`demo/bench_api.py --cpu 12` at commit `28d6c90`, 200,000 records, distinct dict payloads, a fresh log of the default
+`demo/bench_api.py --cpu 12`, 200,000 records, distinct dict payloads, a fresh log of the default
 configuration per run, ns/record, the median of five interleaved runs of the harness on CPython 3.13.12 and of three on
 3.14.3t, each the median of 10 runs after 3 warm-ups. The largest spread of these rows is 0.04. AMD Ryzen AI 7 PRO 350,
 power-saver profile with a 2 GHz cap, main thread on core 12, worker on core 14.

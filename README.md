@@ -242,7 +242,7 @@ discarded all records; with a reader alive it raises and leaves the log open.
 ## Performance at a Glance
 
 Measured on v1.5.0, same-harness A/B against v1.4.0 with `demo/bench_api.py`, AMD Ryzen AI 7 PRO 350, power-saver
-profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, commit `28d6c90`, five interleaved runs per side
+profile with a 2 GHz cap, core 12, CPython `3.13.12`, 2026-11-09, five interleaved runs per side
 (provenance, the 3.14t ratios and the limits: `docs/performance.md`):
 
 | Operation | Unit | v1.4.0 | v1.5.0 | Change |
