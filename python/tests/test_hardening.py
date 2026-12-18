@@ -220,7 +220,7 @@ def test_f030_fork_child_close_does_not_hang():
     # F-030: a fork() child can close, drop or exit with an inherited
     # background log. v1.4.0 hung in tl_close() in all three.
     proc = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True,
-                          text=True, timeout=60, check=False)
+                          text=True, timeout=60 * _SLOW, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
 
 
@@ -229,11 +229,15 @@ _THREADS_FAIL = ("import os, sys, threading\n"
                  "threading.excepthook = lambda a: (sys.__excepthook__(a.exc_type, a.exc_value, a.exc_traceback), "
                  "sys.stderr.flush(), os._exit(70))\n")
 
+# F-440: a child gets 5x its timeout on a sanitizer-built interpreter, as conftest's run_isolated gives (F-210): F-295's
+# child ran 65 s alone on ft-tsan-full's interpreter and past 120 s under the rigor tier's load. A hang still fails.
+_SLOW = 5 if "sanitizer" in (sysconfig.get_config_var("CONFIG_ARGS") or "") else 1
+
 
 def _child(script: str, *args: str) -> dict:
     """Run script in a fresh interpreter; return the JSON of its last stdout line."""
     proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + script, *args], capture_output=True, text=True,
-                          timeout=120, check=False)
+                          timeout=120 * _SLOW, check=False)
     assert proc.returncode == 0, f"child failed (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
@@ -1226,7 +1230,8 @@ def test_f295_a_write_survives_a_failed_timelog_error_build_and_an_allocation_fa
         pytest.skip("the crash is free-threaded CPython's: a GIL build's PyList_New(1) fails cleanly")
     _need_set_nomemory()
     proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F295_OWN], capture_output=True, text=True,
-                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+                          timeout=120 * _SLOW, check=False,
+                          preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
     assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
     got = json.loads(proc.stdout.strip().splitlines()[-1])
     assert got["builds"] == 4 * 41, f"trigger not reached: {got['builds']} TimelogError builds in 164 writes"
@@ -3017,7 +3022,7 @@ def test_f143_payload_del_reenters_the_log_during_release():
     # __del__ may use the log. A release under pin_lock deadlocks on every
     # build, but the only test of it ran on 3.14t alone.
     proc = subprocess.run([sys.executable, "-c", _REENTRANT_DEL_SCRIPT], capture_output=True,
-                          text=True, timeout=60, check=False)
+                          text=True, timeout=60 * _SLOW, check=False)
     assert (proc.returncode, proc.stdout.strip()) == (0, "ok"), proc.stdout + proc.stderr[-2000:]
 
 
@@ -3175,7 +3180,8 @@ def test_f314_the_constructor_survives_one_allocation_failure_after_a_collection
 
     _need_set_nomemory()
     proc = subprocess.run([sys.executable, "-c", _THREADS_FAIL + _F314_SCRIPT], capture_output=True, text=True,
-                          timeout=120, check=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+                          timeout=120 * _SLOW, check=False,
+                          preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
     assert proc.returncode == 0, f"the child died (rc={proc.returncode}):\n{proc.stderr[-3000:]}"
     for how, seen in json.loads(proc.stdout.strip().splitlines()[-1]).items():
         assert set(seen) == {"MemoryError", "returned"}, f"{how}: {seen}"
