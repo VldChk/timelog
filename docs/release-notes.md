@@ -25,13 +25,16 @@ segments. A count still visits each segment of its range that a pending delete
 covers, once a compaction has written L1 after the delete. A full collection
 with 1M dicts in a log now costs about what it costs with a list. A single
 `append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
-into memory the process has not used, it is 11 to 15 % faster, since that table takes
+into memory the process has not used, it is 9 to 17 % faster, since that table takes
 fewer page faults. On a log at a steady size an append runs about 80 more
 instructions in the extension than in 1.4.0. Other calls are slower than in
 1.4.0. `delete_before()` is 11 to 18 %
 slower, `len()` and `stats()` 5 to 11 %, and `next_ts()` up to 4 %. A count over
-sealed memruns that hold out-of-order runs is 10 to 20 % slower, where 1.4.0 counted
-wrong. The maintenance of a dense stream after a sparse history is 6 to 8 % slower.
+sealed memruns that hold out-of-order runs is 5 to 20 % slower, where 1.4.0 counted
+wrong. The maintenance of a dense stream after a sparse history is 5 to 8 % slower.
+On a free-threaded build a `next_batch()` of one to eight rows is 14 to 18 % slower:
+its list grows from one slot, F-295's fix for a crash in CPython. Per row, a batch of
+4,096 costs what it did in 1.4.0.
 Each snapshot now costs two more atomic operations, one at its acquire and one at its release (F-347): not timed here.
 
 ### Upgrading from 1.4.0
@@ -158,7 +161,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   own types and read the original in `__cause__`.
 - A single `append()` costs 8 to 11 % more than in 1.4.0 while another log is alive in the process, because it registers
   its payload in the same lock hold as the engine insert. While a log's payload table grows into memory the process
-  has not used, it costs 11 to 15 % less: that table takes fewer page faults. A log at a steady size takes no page
+  has not used, it costs 9 to 17 % less: that table takes fewer page faults. A log at a steady size takes no page
   faults on either version, and there an append runs about 80 more instructions in the extension
   (`docs/performance.md`). Batch writes cost less: `bulk_append()` 1.51 times, `extend()` of an iterator 1.63
   times. To do: on a hot path that holds rows
@@ -472,7 +475,7 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   is 8 to 11 % slower than in 1.4.0 (each write registers its payloads before
   the engine insert, in the same lock hold; a write of more than 4096 payloads
   registers them before that hold, 4096 at a time). While a log's payload
-  table grows into memory the process has not used, it is 11 to 15 % faster,
+  table grows into memory the process has not used, it is 9 to 17 % faster,
   since that table takes fewer page faults. That is the case
   `benchmarks/accepted.txt` signs at a ceiling of 1.10. A log at a steady size
   takes no page faults on either version, and there an append runs about 80

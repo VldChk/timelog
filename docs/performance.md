@@ -44,8 +44,8 @@ A single `append()` reads three ways, and all three are true:
 - With another log alive in the process, as in this table, v1.5.0 is 8 to 11 % slower. Each write registers its
   payload in the same lock hold as the engine insert.
 - While a log's payload table grows into memory the process has not used, v1.5.0 is faster: `benchmarks/ab.py`'s
-  `py_append`, a manual log of 200,000 distinct
-  payloads, 15 rounds at `3700c64`, whose write path this tree keeps, reads 0.85 on 3.13 and 0.89 on 3.14t. 1.4.0's
+  `py_append`, a manual log of 200,000 distinct payloads, 15 rounds at `dbb12727` on 18 Dec 2026 on cores 12 and 14
+  under the balanced platform profile, reads 0.83 on 3.13 and 0.91 on 3.14t. 1.4.0's
   larger payload table takes page faults there. A loop over existing timestamps measured 295 ns at 0.057 faults per
   append for v1.4.0 and 262 ns at 0.023 for v1.5.0 on 3.13, and 313 and 274 ns at the same faults on 3.14t. With a log
   already held, v1.4.0 took no faults and read 243 and 250 ns, and v1.5.0 read 262 and 273 ns.
@@ -57,6 +57,17 @@ Each `delete_range` row averages that many point deletes, in time order, on a lo
 one cost O(T) in the T tombstones already pending, so the figure grew with the length of the run. Deletes in time order
 now cost O(log T + k) and the three rows are level. A delete that lands before pending tombstones still shifts them
 once, O(T). `delete_before` costs about 30 ns more than in v1.4.0.
+
+On a free-threaded build a `next_batch()` call of few rows costs more than in v1.4.0. The list it returns grows from
+one slot: free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes when the allocation of a list at its size fails
+(F-295). One row takes 1.18 times v1.4.0's time and eight rows 1.14 times on 3.14.3t; on 3.13.12, which allocates the
+list at its size, they read 1.04 and 1.02. By callgrind with a fixed hash seed the two calls run 1.08 and 1.11 times
+v1.4.0's instructions on 3.14t. Per row, a batch of 4,096 reads 1.015 on 3.14t and 0.998 on 3.13 by
+`benchmarks/ab.py`'s `py_next_batch`. Each process builds a manual log of 200,000 rows as `benchmarks/micro.py` does,
+flushed and compacted, and takes the best of five loops of 100,000 `next_batch(1)` calls, or 20,000 `next_batch(8)`,
+each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, at `dbb12727` on 18 Dec
+2026 under the balanced profile. A figure is the median; the one-row figure's spread, 0.115, is over the 0.10 that
+`ab.py` counts as noise.
 
 `bulk_append` against the other two ways to write records, v1.5.0, from the table above:
 
