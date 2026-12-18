@@ -64,9 +64,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   that false, so the error gives way to the rule's `TimelogError`, raised from it; that holds for "Timelog is
   closed" when code `extend()` ran before it stored a row, such as the input's `__iter__` or `len()` or
   `mostly_ordered`'s `__bool__`, closed the log too. A stop that is not an `Exception`, such as
-  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note. On 3.13t, where every error counts as held (Write
-  API, `extend()`, below), a stop that must take the call's note comes as `TimelogError` raised from it, which takes
-  the note, and that error gives way as any other. An error that the input's close raises in place of the call's
+  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note: the note `extend()` put on it while only `extend()`
+  held it comes off in place, even when code took the stop since, such as a `sys.monitoring` callback. On 3.13t,
+  where every error counts as held, and for a held stop that cannot be copied (Write API, `extend()`, below), a stop
+  that must take the call's note comes as `TimelogError` raised from it, which takes the note, and that error gives
+  way as any other. An error that the input's close raises in place of the call's
   takes the call's note only when the log was not reopened since the first commit, and none when the call's own error
   took none. That check looks for a reopen and is the last; a close alone is last seen at the input's end, as is any
   change for a call that returns. A change after the last check, such as a signal handler's as the error leaves
@@ -226,8 +228,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   dropped, and an exception group whose member carries one, at any depth, comes as `TimelogError` raised from it
   with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
   else on the error in that group. An error other code can hold, such as the exception a failed
-  `concurrent.futures.Future` raises to every caller, is never changed: a copy of its type that only `extend()` holds
-  takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
+  `concurrent.futures.Future` raises to every caller, is never changed, but for the note `extend()` put on a stop
+  while only `extend()` held it, which comes off after a reopen (Threads, above): a copy of its type that only
+  `extend()` holds takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
   `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
   `__reduce__`, `__init__` or `__setstate__`. An error the input binds to a name before it raises it counts as
   held, as its traceback keeps the name: to keep its type, raise it unbound, or give its class an `__init__` that

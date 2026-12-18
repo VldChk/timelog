@@ -873,7 +873,8 @@ static PyObject* tl_py_made(PyObject* made, PyObject* notes, PyObject** exc)
  *   TimelogError).
  * - sig TL_PY_MINE: exc is the error an extend()'s C stream raised and held
  *   alone, its own or its own copy, so it changes in place, though the
- *   facade's frame holds it now (F-425, tl_py_settle).
+ *   facade's frame holds it now, and so may code that took it since, such
+ *   as a sys.monitoring callback (F-425, tl_py_settle).
  * The notes go in a new list, never edited in place: a copy shares the list.
  * No internal lock is held: the copy runs Python code. Steals exc; returns
  * the error to raise.
