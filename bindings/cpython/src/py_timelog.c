@@ -3086,13 +3086,17 @@ tl_py_extend(PyTimelog* self, PyObject* iterable, int mostly_ordered, PyObject* 
                 PyErr_Clear();
                 return tl_py_raise_closed_under_extend(self, 0);
             }
-            if (rc < 0) {
-                return NULL;
+            if (rc < 0 && st != TL_OK && st != TL_EBUSY) {
+                return NULL;   /* rolled back: nothing stored */
             }
-            /* F-428: as the stream's end, a payload's __del__ in the drain or the tuple's release closed the log */
+            /* F-428: as the stream's end, a payload's __del__ in the drain or the tuple's release closed the log; also
+             * after a busy error or a Ctrl-C at the drain, whose rows are stored (b4-verify N-6) */
             if (atomic_load_explicit(&self->closed, memory_order_acquire) ||
                 atomic_load_explicit(&self->opens, memory_order_acquire) != opens) {
-                return tl_py_raise_closed_under_extend(self, (size_t)n);
+                return rc < 0 ? tl_py_settle(self, (size_t)n, 0) : tl_py_raise_closed_under_extend(self, (size_t)n);
+            }
+            if (rc < 0) {
+                return NULL;
             }
             Py_RETURN_NONE;
         }

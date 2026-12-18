@@ -4776,6 +4776,37 @@ def test_f428_the_raw_extend_of_a_list_whose_drain_reopens_the_log_fails(form):
     log.close()
 
 
+def test_f428_the_raw_extend_of_a_list_whose_release_reopens_the_log_after_a_busy_error_fails():
+    """F-428, b4-verify N-6: the raw extend() of a list under busy_policy="raise", whose one batch the engine stored
+    with backpressure, returned its TimelogBusyError, "All records were committed", before the check after the drain
+    and the release of its rows: a __del__ in that release that closed and reopened the log left the error on the
+    reopened, empty log. The check runs after a busy error now: TimelogError that names the rule and the 1,500 rows,
+    raised from the busy error."""
+    log = Timelog(maintenance="disabled", busy_policy="raise", memtable_max_bytes=256, sealed_max_runs=1)
+    _timelog.Timelog.extend(log, [(i, None) for i in range(-1500, 0)])   # fills the one sealed run: the next is busy
+    armed = []
+
+    class Ts:   # the first row's timestamp: its __index__ leaves the call's snapshot of the list the rows' only holder
+        def __index__(self):
+            rows.clear()
+            armed.append(True)
+            return 0
+
+        def __del__(self):
+            if armed:
+                armed.clear()
+                log.close()
+                log.reopen()
+
+    rows = [(Ts(), None)] + [(i, None) for i in range(1, 1500)]
+    with pytest.raises(_timelog.TimelogError, match=_F298_REOPENED.format(1500)) as ei:
+        _timelog.Timelog.extend(log, rows)
+    assert type(ei.value.__cause__) is _timelog.TimelogBusyError
+    assert not getattr(ei.value, "__notes__", None)
+    assert (log.closed, len(log), armed) == (False, 0, [])
+    log.close()
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
 @pytest.mark.parametrize("case", ["same_floor_reopen_at_row_10", "no_reopen", "held_error"])
 def test_f423_an_error_with_no_reopen_since_the_first_commit_keeps_its_note(case, raw):
