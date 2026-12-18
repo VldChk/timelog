@@ -1005,8 +1005,10 @@ def leg_durability(L: Leg) -> None:
             builds[key, flavour] = env, wrap
         env, wrap = builds[key, flavour]
         n = max(1, round(n * L.a.dur_scale)) if rigor else n
+        # F-439: a TSan free-threaded child reaches about 6 GB, so a tsan row runs at most 4 at once
+        jobs = min(int(L.a.jobs), 4) if flavour == "tsan" else L.a.jobs
         rc, out = run(wrap([py, SRC / "demo" / "ci" / "durability.py", "--first", base, "--count", n, "--modes", modes,
-                            "--jobs", L.a.jobs, *["--floors"] * rigor]), L.log, env=env, timeout=86400)
+                            "--jobs", jobs, *["--floors"] * rigor]), L.log, env=env, timeout=86400)
         summary = re.findall(r"^durability: .*$", out, re.M)
         L.notes.append(f"{key} {flavour} {modes or 'plain'}: {summary[-1] if summary else f'no summary, rc={rc}'}")
         if rc:
