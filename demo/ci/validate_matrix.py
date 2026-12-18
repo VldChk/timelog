@@ -993,7 +993,9 @@ def leg_durability(L: Leg) -> None:
                 env["TSAN_OPTIONS"] = (f"halt_on_error=0:exitcode=0:second_deadlock_stack=1:report_signal_unsafe=0:"
                                        f"log_path={L.a.root / 'logs' / 'tsan-dur'}/report")
                 wrap = lambda c: nopreload(["setarch", "-R", *c])  # noqa: E731
-            seams = (lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c)) if flavour == "hooks" else wrap
+            # F-437: the build never runs under the ASan preload, whose leak check fails gcc's own exit
+            seams = {"hooks": lambda c: inside({"CFLAGS": "-DTL_PY_MODULE_TEST_HOOKS"}, c),
+                     "asan": lambda c: c}.get(flavour, wrap)
             bd = L.build(f"dur-{key}-{flavour}", {"rel": "Release", "hooks": "Release", "asan": "Debug",
                                                  "dbg": "Debug", "tsan": "RelWithDebInfo"}[flavour], py=py,
                          san={"asan": "address-undefined", "tsan": "thread"}.get(flavour, "none"), wrap=seams)
