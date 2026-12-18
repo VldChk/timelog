@@ -387,7 +387,7 @@ static PyObject* PyTimelogIter_next_batch(PyTimelogIter* self, PyObject* arg_n)
 
     /* Allocate for the rows returned, not for n (F-096): preallocate at most
      * 4096 slots, filled as in 1.4.0, and append the rows beyond them; a
-     * free-threaded build appends every row (F-295).
+     * free-threaded build's slots start as None (tl_py_list_new, F-295).
      * ponytail: the common batch sizes keep the preallocated path; a batch
      * above 4096 pays PyList_Append's per-row cost past that point. */
     Py_ssize_t cap = n < 4096 ? n : 4096;

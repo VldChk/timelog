@@ -151,8 +151,9 @@ class LayerAStaticCheckTests(unittest.TestCase):
 
     def test_f295_a_list_built_with_its_items_is_flagged(self) -> None:
         new = "    PyObject* list = PyList_New({});\n"   # free-threaded CPython crashes when a sized one cannot get its items
-        helper = "#ifdef Py_GIL_DISABLED\n    n = 0;\n#endif\n    *cap = n;\n    return PyList_New(n);\n"   # tl_py_list_new's
-        for bad in (new.format("1"), new.format("cap"), helper.replace("    n = 0;\n", ""), helper + new.format("n"),
+        helper = layer_a.FT_LIST_BLOCK + "PyList_New(n);\n"   # tl_py_list_new's, [None] grown in place on FT builds
+        for bad in (new.format("1"), new.format("cap"), "    *cap = n;\n    return PyList_New(n);\n",
+                    helper + new.format("n"), helper.replace("#ifdef", "#ifndef"), helper.replace("(n > 0)", "(n > 9)"),
                     '    notes = own != NULL ? Py_BuildValue("[O]", own) : NULL;\n',   # FO-2's first patch: PyList_New(1)
                     '    r = PyObject_CallFunction(f, "[i]", 4);\n', '    r = PyObject_CallMethod(o, "get", "O[O]", a, b);\n',
                     '    return Py_BuildValue(\n        "{s:K,"\n        "s:[KK]}",\n        "a", x, "b", y, z);\n'):
