@@ -295,25 +295,26 @@ static inline void tl_py_mutex_unlock(tl_py_mutex_t* m)
 /*
  * A list for n items that fails cleanly (F-295). Free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, releases a
  * list it could not take from its free list before it sets the list's item pointer, when the item array cannot be
- * allocated; list_dealloc then reads stale bytes as items, and the process crashes. There the list is [None] * n:
- * list repetition gives the item array to a list PyList_New(0) made whole (list_new_prealloc, 3.13 to 3.16), so a
- * failure frees a whole list. tl_py_list_put overwrites a None slot with no DECREF, as None is immortal, and
- * PyList_SetSlice drops the slots left. Appending every row instead made next_batch 1.28 times as slow as 1.4.0's on
- * 3.14t (F-435). GIL builds preallocate. *cap gets the slots that tl_py_list_put fills in place.
+ * allocated; list_dealloc then reads stale bytes as items, and the process crashes. There the list is [None] grown
+ * in place to n slots: PySequence_InPlaceRepeat's list_resize allocates the new item array before it changes the list
+ * (CPython 3.13 to 3.16), so a failed allocation leaves the list whole. A row overwrites a None slot with
+ * PyList_SET_ITEM and no DECREF, as None is immortal, and PyList_SetSlice drops the slots left. Appending every row
+ * instead made next_batch 1.28 times as slow as 1.4.0's on 3.14t (F-435). GIL builds preallocate. *cap gets the slots
+ * that tl_py_list_put fills in place.
  */
 static inline PyObject* tl_py_list_new(Py_ssize_t n, Py_ssize_t* cap)
 {
     *cap = n;
 #ifdef Py_GIL_DISABLED
     if (n > 0) {
-        PyObject* one = PyList_New(0);
-        if (one == NULL || PyList_Append(one, Py_None) < 0) {
-            Py_XDECREF(one);
+        PyObject* list = PyList_New(0);
+        if (list == NULL || PyList_Append(list, Py_None) < 0) {
+            Py_XDECREF(list);
             return NULL;
         }
-        PyObject* list = PySequence_Repeat(one, n);
-        Py_DECREF(one);
-        return list;
+        PyObject* grown = PySequence_InPlaceRepeat(list, n);
+        Py_DECREF(list);
+        return grown;
     }
 #endif
     return PyList_New(n);

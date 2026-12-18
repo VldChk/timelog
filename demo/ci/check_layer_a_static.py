@@ -240,13 +240,16 @@ def check_op_lock_waits(rel: str, text: str) -> list[str]:
 
 # F-295: free-threaded CPython's PyList_New(n > 0), 3.13 to 3.15, can crash the process when the list's item array
 # cannot be allocated (py_compat.h says how), and a "[" in a Py_BuildValue or call format is PyList_New(n) (do_mklist in
-# modsupport.c). A list starts empty and takes appends, or is tl_py_list_new's: [None] * n on those builds, and its one
-# sized call, straight after that block, on the others (F-435). ponytail: any string literal up to the statement's ";" or "{" counts as the call's format, and
-# character literals are not lexed; a format in a variable or a macro, or another API that builds a list, passes: lex
-# the call's arguments if that comes up.
+# modsupport.c). A list starts empty and takes appends, or is tl_py_list_new's: on those builds [None] grown in place,
+# FT_LIST_BLOCK word for word, and on the others its one sized call, straight after that block (F-435). ponytail: any
+# string literal up to the statement's ";" or "{" counts as the call's format, and character literals are not lexed; a
+# format in a variable or a macro, or another API that builds a list, passes: lex the call's arguments if that comes up.
+FT_LIST_BLOCK = ("#ifdef Py_GIL_DISABLED\n    if (n > 0) {\n        PyObject* list = PyList_New(0);\n"
+                 "        if (list == NULL || PyList_Append(list, Py_None) < 0) {\n            Py_XDECREF(list);\n"
+                 "            return NULL;\n        }\n        PyObject* grown = PySequence_InPlaceRepeat(list, n);\n"
+                 "        Py_DECREF(list);\n        return grown;\n    }\n#endif\n    return ")
 SIZED_LIST = re.compile(
-    r"(?<!PySequence_Repeat\(one, n\);\n        Py_DECREF\(one\);\n        return list;\n    }\n#endif\n    return )"
-    r"\bPyList_New\s*\((?!\s*0\s*\))"
+    rf"(?<!{re.escape(FT_LIST_BLOCK)})\bPyList_New\s*\((?!\s*0\s*\))"
     r'|\b(?:Py_BuildValue|PyObject_Call(?:Function|Method))\s*\((?:[^;{"]|"(?:[^"\\]|\\.)*")*?"(?:[^"\\\[]|\\.)*\[')
 
 
