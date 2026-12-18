@@ -939,8 +939,38 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   log. One whose log was closed after its last commit returned normally too. Now it raises `TimelogError` that names
   the lifecycle rule and the rows that went with the closed log. Another error after such a reopen, such as one of
   its input, carried the note of the rows that went with the closed log; now it comes with no note. A reopen with
-  another `min_ts` before the first commit, or during the check of a sized input, stored rows below the new floor;
-  now it stores nothing and raises (F-298).
+  another `min_ts` after `extend()` read the input's floor and before the first commit, or during the check of a
+  sized input, stored rows below the new floor; now it stores nothing and raises. One before the floor is read, from
+  `mostly_ordered` or the first `len()`, has every row checked against the new floor (F-298, F-427).
+- An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
+  signal handler or another thread, raised that error with the note of the rows that went with the closed log, or
+  as `TimelogBusyError` "All records were committed", with the reopened log empty; it checked only the close of a
+  generator input. Now it checks once more after it closes any input and raises the lifecycle rule's
+  `TimelogError`, raised from that error (F-423).
+- A warning hook that reopened the log as `extend()` closed its input went unseen when a signal handler's exception
+  cut the reopen short after its open, or when the reopen ran in code that the read of the stream's note ran: the
+  stream's error, or the hook's own, kept the note. Now the check compares the count of opens that the C stream
+  hands over, that of its first commit or of the commit that found the log closed, and the hook's error takes the
+  note the stream's error took, by the count the stream hands over with it: none after a close and a reopen since
+  the first commit. No code of the error's runs before it (F-423).
+- An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
+  payload's `__del__` reopened the log as `extend()` closed the input or released the rows it had not stored, raised
+  "Timelog is closed" on an open, empty log. So did one whose sized input's `__iter__`, objects' `__len__` or
+  `mostly_ordered`'s `__bool__` closed the log before the stream ran, when a `sys.monitoring` callback, a signal
+  handler or another thread reopened it as `extend()` took the error. Now each raises the lifecycle rule's
+  `TimelogError`, raised from it (F-424).
+- An `extend()` whose stream's commit found the log closed, while another thread reopened it right then, could raise
+  "Timelog is closed" with no note on the open, empty log, its rows gone with the closed log: the stream read which
+  open it had found closed after the commit, without the log's lock, and saw the reopened one, or none. It reads it
+  with the closed state under the lock, at the commit, now, and raises the lifecycle rule's `TimelogError` (F-434).
+- A `KeyboardInterrupt` or `SystemExit` that the copy of `extend()`'s held input error raised after it closed and
+  reopened the log came as the `__cause__` of the lifecycle rule's `TimelogError`, which an `except Exception`
+  clause takes. Now the stop comes itself, with no note. A stop that the input raised after the first commit, which
+  took the note of the rows committed, came as a copy with no note, raised from the stop that kept the note, when a
+  `sys.monitoring` callback, a signal handler or another thread closed and reopened the log as `extend()` took it.
+  Now the note comes off the stop `extend()` raised, which comes itself (F-425). On 3.13t, where every error counts
+  as held, a stop that must take the note comes as `TimelogError` raised from it, and that error gives way as any
+  other.
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the

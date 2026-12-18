@@ -104,6 +104,7 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 | `extend` | `TimelogBusyError` | Every row is stored; it comes once, after the whole input | Never: a retry stores duplicates |
 | `extend` | `ValueError`, `TypeError`, `OverflowError`, `MemoryError` or an error from the input, with no note | No row is stored, unless its note went missing, as it can under memory exhaustion, near the stack's end or after a signal. The error does not show that, so count the window before the call and check it after any error with no note, see below | Only the rows of the input after the first N the check counts, once the cause is fixed, when no row was skipped |
 | `extend` | The same errors, with a note | The note (PEP 678) gives the count N of rows stored: `extend(): N record(s) from this iterable were committed before this error`. It is always the call's own: a note that an `extend()` run by the input left on its error is dropped | Only the rows of the input after the first N, once the cause is fixed, when no row was skipped |
+| `extend` | `TimelogError` that names the lifecycle rule, "the log was closed during this call" or "closed and reopened", alone or raised from the call's own error, `TimelogBusyError` included | Code the call ran, or another thread, closed the log during the call, and maybe reopened it: the N rows the message counts went with the closed log, and a reopened log holds none of them (`docs/python-api.md`, Threads) | The whole input, into an open log, once the code that closed it is fixed |
 | `extend` | `TimelogError` raised from the input's error, or from one raised while it was copied, with or without a note | Neither that error nor a copy of it could take the note, see below; the note gives N as above | As above |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `TimelogBusyError` | The delete is applied | Never: a retry also deletes what was written since |
 | `delete_range`, `delete_before`, `delete`, `cutoff`, `del log[...]` | `MemoryError` | Nothing is applied, but see memory exhaustion below | After freeing memory |
@@ -154,7 +155,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
   `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes. The copy and that
   `TimelogError` also have a `__cause__`, so a traceback or `logging.exception` prints the cause and not this
-  `__context__`: read the attribute.
+  `__context__`: read the attribute. When the copy also closed and reopened the log, the note would count rows that
+  went with the closed log: such a stop comes with no note, and any other error that comes gives way to the
+  lifecycle rule's `TimelogError`, raised from it (`docs/python-api.md`, Threads).
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
   after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
   of the call, it carries that error's note.

@@ -182,21 +182,25 @@ def _floor_kept(log: Any, floor: int | None) -> Iterator[tuple[int, object]]:
     yield from ()
 
 
-def _close_input(log: Any, stream: Generator[Any, Any, Any], e: BaseException) -> None:
+def _close_input(log: Any, stream: Iterable[tuple[int, object]], e: BaseException, stake: bytearray) -> None:
     """extend()'s except clause, but its raise, after the C stream raised e: the close of its input, which raises in
-    e's place what takes it. The close runs code, as the skip warning's hook, that can close and reopen the log: e's
-    note then counts rows that went with the closed log, and goes (F-298, N1); an error of that code takes e's note
-    unless it reopened the log (F-269). A function of its own (F-395): CPython 3.13 allocates the int it pushes for
-    a handler at a raise or call past code unit 256, and when that fails it keeps the frames of the error's
-    traceback; in the clause these lines put its raises past 256. The clause keeps this call and its raise only."""
-    opened = log._options   # every open replaces it
+    e's place what takes it, then the last check of the lifecycle rule. The close runs code, as the skip warning's
+    hook, and so can code before it, as a monitoring callback or a signal handler: a close and reopen of the log there
+    makes e's note, "All records were committed" or "Timelog is closed" false, and e gives way to the rule's
+    TimelogError, raised from it, or a stop comes with no note (F-423, F-424, F-425). An error of that code takes the
+    note e took, unless the log was reopened since: none when e took none, as after a reopen since the first commit
+    (F-269, F-423). A stop that the C stream held alone loses its note in place and comes itself (F-425). stake is
+    where the C stream left e's open, the counts of the rows stored and of e's note, and e's address when it held e
+    alone. A function of its own (F-395): CPython 3.13 allocates the int it pushes for a handler at a raise or call
+    past code unit 256, and when that fails it keeps the frames of the error's traceback; in the clause these lines
+    put its raises past 256. The clause keeps this call and its raise only."""
     try:
-        stream.close()
-        if log._options is not opened:
-            _CTimelog._renote(log, e, None)   # raises e's copy, with no note
+        if type(stream) is _GeneratorType:   # count and warn the skips now; a return ran the input to its end
+            stream.close()
     except BaseException as c:   # in e's place, such as the skip warning as an error: e's note (F-269)
-        _CTimelog._renote(log, c, e if log._options is opened else None)
+        _CTimelog._renote(log, c, stake)
         raise
+    _CTimelog._settle(log, e, stake)   # raises what takes e's place, if anything
 
 
 class Timelog(_CTimelog):
@@ -621,19 +625,19 @@ class Timelog(_CTimelog):
         # does: a raise here would replace that error's __context__, such as what the copy raised (F-274).
         try:
             mostly_ordered = bool(mostly_ordered)   # its __bool__ runs before the check, not after it (F-320)
+            stake = bytearray(32)   # the C stream's error leaves its open, rows, note, own error (F-423, F-425)
             stream = Timelog._stream(self, rows, objects, insert_on_error)
         except BaseException as e:      # an extend() the input ran left its note (F-266)
             _CTimelog._renote(self, e, None)
             raise
         try:
-            super().extend(stream, mostly_ordered=mostly_ordered)
+            _CTimelog._extend(self, stream, mostly_ordered, stake)
         except BaseException as e:
             # No code that can raise runs before the raise but _close_input, which raises what takes e's place: an
             # ABC's isinstance() can raise RecursionError near the stack's end, in place of e and its note (F-286).
             # Nothing else goes here: on CPython 3.13 a raise or call past code unit 256 can keep the error's frames
-            # (_close_input). Count and warn the skips now; a return ran the input to its end.
-            if type(stream) is _GeneratorType:
-                _close_input(self, stream, e)
+            # (_close_input).
+            _close_input(self, stream, e, stake)
             raise
 
     # Not a subclass extension point either: extend() calls it explicitly.

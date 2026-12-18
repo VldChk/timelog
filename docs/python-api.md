@@ -53,12 +53,29 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   included. `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
   or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
   closed log; the reopened log holds none of them. Any other error that stops it after such a reopen, before its
-  next commit, such as one of its input, comes with no note, as the open log holds none of its rows. A close with
-  no reopen after its first commit and before its last, by its input or by another thread, raises the plain
-  `TimelogError` "Timelog is closed", with the note of the rows committed: those rows went with the closed log. A
-  reopen with another `min_ts` before the first commit stores nothing and raises `TimelogError` too. `extend()`
-  reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of the timestamps: a reopen
-  from one of those has every row checked against the new floor.
+  next commit, such as one of its input, comes with no note, as the open log holds none of its rows; so does the
+  plain `TimelogError` "Timelog is closed" when the log was closed once more before that commit, which finds it
+  closed. A close with no reopen after its first commit and before its last, by its input or by another thread,
+  raises the plain `TimelogError` "Timelog is closed", with the note of the rows committed: those rows went with
+  the closed log; so does any other error after such a close. An `extend()` that raises checks once more after it
+  closes its input: a reopen after the error took the note of the rows committed, or said "All records were
+  committed" or "Timelog is closed", by the code that close runs (such as a warning hook), a `sys.monitoring`
+  callback, a signal handler or another thread, even one that reopens it right as a commit finds it closed, makes
+  that false, so the error gives way to the rule's `TimelogError`, raised from it; that holds for "Timelog is
+  closed" when code `extend()` ran before it stored a row, such as the input's `__iter__` or `len()` or
+  `mostly_ordered`'s `__bool__`, closed the log too. A stop that is not an `Exception`, such as
+  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note: the note `extend()` put on it while only `extend()`
+  held it comes off in place, even when code took the stop since, such as a `sys.monitoring` callback. On 3.13t,
+  where every error counts as held, and for a held stop that cannot be copied (Write API, `extend()`, below), a stop
+  that must take the call's note comes as `TimelogError` raised from it, which takes the note, and that error gives
+  way as any other. An error that the input's close raises in place of the call's
+  takes the call's note only when the log was not reopened since the first commit, and none when the call's own error
+  took none. That check looks for a reopen and is the last; a close alone is last seen at the input's end, as is any
+  change for a call that returns. A change after the last check, such as a signal handler's as the error leaves
+  `extend()`, is not seen. An `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
+  row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing and raises
+  `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of
+  the timestamps: a reopen from one of those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
@@ -211,8 +228,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   dropped, and an exception group whose member carries one, at any depth, comes as `TimelogError` raised from it
   with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
   else on the error in that group. An error other code can hold, such as the exception a failed
-  `concurrent.futures.Future` raises to every caller, is never changed: a copy of its type that only `extend()` holds
-  takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
+  `concurrent.futures.Future` raises to every caller, is never changed, but for the note `extend()` put on a stop
+  while only `extend()` held it, which comes off after a reopen (Threads, above): a copy of its type that only
+  `extend()` holds takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
   `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
   `__reduce__`, `__init__` or `__setstate__`. An error the input binds to a name before it raises it counts as
   held, as its traceback keeps the name: to keep its type, raise it unbound, or give its class an `__init__` that
