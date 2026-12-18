@@ -188,10 +188,11 @@ def _close_input(log: Any, stream: Iterable[tuple[int, object]], e: BaseExceptio
     hook, and so can code before it, as a monitoring callback or a signal handler: a close and reopen of the log there
     makes e's note, "All records were committed" or "Timelog is closed" false, and e gives way to the rule's
     TimelogError, raised from it, or a stop comes with no note (F-423, F-424, F-425). An error of that code takes the
-    note of the rows the call stored unless the log was reopened since (F-269). stake is where the C stream left
-    their open and count. A function of its own (F-395): CPython 3.13 allocates the int it pushes for a handler at a
-    raise or call past code unit 256, and when that fails it keeps the frames of the error's traceback; in the clause
-    these lines put its raises past 256. The clause keeps this call and its raise only."""
+    note e took, unless the log was reopened since: none when e took none, as after a reopen since the first commit
+    (F-269, F-423). stake is where the C stream left e's open and the counts of the rows stored and of e's note. A
+    function of its own (F-395): CPython 3.13 allocates the int it pushes for a handler at a raise or call past code
+    unit 256, and when that fails it keeps the frames of the error's traceback; in the clause these lines put its
+    raises past 256. The clause keeps this call and its raise only."""
     try:
         if type(stream) is _GeneratorType:   # count and warn the skips now; a return ran the input to its end
             stream.close()
@@ -623,7 +624,7 @@ class Timelog(_CTimelog):
         # does: a raise here would replace that error's __context__, such as what the copy raised (F-274).
         try:
             mostly_ordered = bool(mostly_ordered)   # its __bool__ runs before the check, not after it (F-320)
-            stake = bytearray(16)   # the C stream's error leaves the open its rows went to and their count (F-423)
+            stake = bytearray(24)   # the C stream's error leaves its open, its rows' count, its note's (F-423)
             stream = Timelog._stream(self, rows, objects, insert_on_error)
         except BaseException as e:      # an extend() the input ran left its note (F-266)
             _CTimelog._renote(self, e, None)

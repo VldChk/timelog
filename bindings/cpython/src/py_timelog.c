@@ -2910,13 +2910,17 @@ tl_py_raise_closed_under_extend(PyTimelog* self, size_t committed)
         reopened ? ", and the reopened log holds none of this call's records" : "");
 }
 
-/* F-423: the facade's stake, a bytearray of two uint64_t, where its extend() keeps what a reopen after the C stream's
- * checks makes false: the open the call's rows went to, or the one a commit found closed, and the count of the rows
- * stored. Zero when the stream's error states no count of rows that a reopen can make false. Code that reaches the
- * facade's frame could resize it: one that is not 16 bytes takes nothing and gives zero. */
-static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed)
+/* F-423: the facade's stake, a bytearray of TL_PY_STAKE_N uint64_t, where its extend() keeps what a reopen after the C
+ * stream's checks makes false: the open the call's rows went to, or the one a commit found closed; the count of the
+ * rows stored; and the count the error's note gives, none after a reopen since the first commit, which an error that
+ * takes the error's place takes (_renote, b4-verify N-1). Zero when the stream's error states no count of rows that a
+ * reopen can make false. Code that reaches the facade's frame could resize it: one of another size takes nothing and
+ * gives zero. */
+#define TL_PY_STAKE_N 3
+
+static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed, size_t note)
 {
-    uint64_t v[2] = {opens, (uint64_t)committed};
+    uint64_t v[TL_PY_STAKE_N] = {opens, (uint64_t)committed, (uint64_t)note};
     if (stake != NULL) {
         TL_PY_OBJ_LOCK(stake);
         if (PyByteArray_GET_SIZE(stake) == (Py_ssize_t)sizeof v) {
@@ -2926,14 +2930,14 @@ static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed)
     }
 }
 
-static int tl_py_stake_get(PyObject* stake, uint64_t v[2])
+static int tl_py_stake_get(PyObject* stake, uint64_t v[TL_PY_STAKE_N])
 {
     int ok = PyByteArray_CheckExact(stake);
-    v[0] = v[1] = 0;
+    memset(v, 0, TL_PY_STAKE_N * sizeof(uint64_t));
     if (ok) {
         TL_PY_OBJ_LOCK(stake);
-        if (PyByteArray_GET_SIZE(stake) == 2 * (Py_ssize_t)sizeof(uint64_t)) {
-            memcpy(v, PyByteArray_AS_STRING(stake), 2 * sizeof(uint64_t));
+        if (PyByteArray_GET_SIZE(stake) == TL_PY_STAKE_N * (Py_ssize_t)sizeof(uint64_t)) {
+            memcpy(v, PyByteArray_AS_STRING(stake), TL_PY_STAKE_N * sizeof(uint64_t));
         }
         TL_PY_OBJ_UNLOCK();
     }
@@ -3204,7 +3208,7 @@ error_seq:
     }
     /* Every record of the stream is committed now, so the message is true, until a reopen: the facade checks (F-423). */
     if (busy_seen) {
-        tl_py_stake_put(stake, opens, committed);
+        tl_py_stake_put(stake, opens, committed, committed);
     }
     if (busy_seen && tl_py_raise_busy(self,
             "Backpressure during batch insert. "
@@ -3247,7 +3251,7 @@ error_stream:
     if (at != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != at) {
         return tl_py_settle(self, committed);
     }
-    tl_py_stake_put(stake, at, committed);
+    tl_py_stake_put(stake, at, committed, note);
     return NULL;
 }
 
@@ -3267,14 +3271,14 @@ PyTimelog_extend(PyTimelog* self, PyObject* args, PyObject* kwds)
     return tl_py_extend(self, iterable, mostly_ordered, NULL);
 }
 
-/* _extend(iterable, mostly_ordered, stake): the facade's extend(), which hands a bytearray(16) for the stake
- * (tl_py_stake_put) and compares it after it closes its input (_settle), the last check of the lifecycle rule
+/* _extend(iterable, mostly_ordered, stake): the facade's extend(), which hands a bytearray(8 * TL_PY_STAKE_N) for the
+ * stake (tl_py_stake_put) and compares it after it closes its input (_settle), the last check of the lifecycle rule
  * (F-423). */
 static PyObject*
 PyTimelog__extend(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
     CHECK_CLOSED(self);
-    uint64_t v[2];
+    uint64_t v[TL_PY_STAKE_N];
     if (nargs != 3) {
         PyErr_Format(PyExc_TypeError, "_extend() takes exactly 3 arguments (%zd given)", nargs);
         return NULL;
@@ -3982,9 +3986,11 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
 }
 
 /* _renote(err, stake): the error the facade's extend() raises for err, an error
- * of code it ran, as tl_py_renote makes the C stream's, with the note of the
- * rows its stake counts when stake is not None (F-269) and the log was not
- * reopened since their open, before or while the note went on (F-395, F-423).
+ * of code it ran, as tl_py_renote makes the C stream's, with the note the C
+ * stream's error took, by the count its stake keeps, when stake is not None
+ * (F-269): none when that error took none, as after a reopen since the first
+ * commit (b4-verify N-1), nor when the log was reopened since the open the
+ * stake names, before or while the note went on (F-395, F-423).
  * One implementation for both: the
  * facade's except clause holds err, so a change goes on a copy. Returns err
  * when it is that error, else raises the error here, as the C stream does: a
@@ -3993,7 +3999,7 @@ PyTimelog__min_ts_floor(PyTimelog* self, PyObject* Py_UNUSED(args))
 static PyObject*
 PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
-    uint64_t v[2] = {0, 0};   /* the stake: the open the rows went to, and their count */
+    uint64_t v[TL_PY_STAKE_N] = {0};   /* the stake: its open, the rows stored, its note's count */
     if (nargs != 2) {
         PyErr_Format(PyExc_TypeError, "_renote() takes exactly 2 arguments (%zd given)", nargs);
         return NULL;
@@ -4007,8 +4013,8 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
     }
     tl_py_module_state_t* st = TlPy_StateFromObject((PyObject*)self);
     PyErr_Clear();   /* no module state: no busy error of ours to convert */
-    PyObject* own = v[0] != 0 && v[1] > 0 && atomic_load_explicit(&self->opens, memory_order_acquire) == v[0]
-        ? PyUnicode_FromFormat("extend(): %zu" TL_PY_EXTEND_NOTE_TAIL, (size_t)v[1]) : NULL;
+    PyObject* own = v[0] != 0 && v[2] > 0 && atomic_load_explicit(&self->opens, memory_order_acquire) == v[0]
+        ? PyUnicode_FromFormat("extend(): %zu" TL_PY_EXTEND_NOTE_TAIL, (size_t)v[2]) : NULL;
     PyErr_Clear();   /* no note built: it is missing (D6) */
     PyObject* err = tl_py_renote(st, Py_NewRef(args[0]), own, 0);
     /* The note goes on a copy, and the copy runs the class's code, which can close and reopen the log (F-395, 110.4's
@@ -4030,7 +4036,7 @@ PyTimelog__renote(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 static PyObject*
 PyTimelog__settle(PyTimelog* self, PyObject* const* args, Py_ssize_t nargs)
 {
-    uint64_t v[2];
+    uint64_t v[TL_PY_STAKE_N];
     if (nargs != 2) {
         PyErr_Format(PyExc_TypeError, "_settle() takes exactly 2 arguments (%zd given)", nargs);
         return NULL;
@@ -4871,7 +4877,7 @@ static PyMethodDef PyTimelog_methods[] = {
 
     {"_extend", (PyCFunction)(void(*)(void))PyTimelog__extend, METH_FASTCALL,
      "_extend($self, iterable, mostly_ordered, stake, /)\n--\n\n"
-     "Internal: extend() for the facade, which hands a bytearray(16), the stake its error leaves."},
+     "Internal: extend() for the facade, which hands a bytearray, the stake its error leaves."},
 
     {"_renote", (PyCFunction)(void(*)(void))PyTimelog__renote, METH_FASTCALL,
      "_renote($self, err, stake, /)\n--\n\n"

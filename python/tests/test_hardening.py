@@ -4793,6 +4793,49 @@ def test_f424_a_close_with_no_reopen_keeps_timelog_is_closed_and_its_note(at, ra
     assert log.closed
 
 
+@pytest.mark.parametrize("hook", ["returns", LookupError, KeyboardInterrupt, SystemExit],
+                         ids=["returns", "LookupError", "KeyboardInterrupt", "SystemExit"])
+def test_f423_a_hook_s_error_after_a_close_a_reopen_and_a_close_takes_no_note(hook):
+    """F-423, b4-verify N-1: the input committed 1,024 rows, closed and reopened the log at row 1,100 and closed it at
+    row 1,200, so the stream's next commit raised "Timelog is closed" with no note: those rows went with the first
+    closed log. The skip warning's hook, which extend() runs as it closes the input, then raised its own error, a
+    LookupError or a stop, and nothing reopened the log: that error took the note of the 1,024 rows, as the stake kept
+    the count of the rows stored and not of the stream's note. It takes the stream's note now, none. A hook that
+    returns leaves the stream's error as it is."""
+    import warnings
+
+    log = Timelog(maintenance="disabled")
+
+    def rows():
+        yield (1.5, None)        # skipped, and warned when extend() closes its input
+        for i in range(3000):
+            if i == 1100:
+                log.close()      # after the first commit: its rows go with the closed log
+                log.reopen()
+            if i == 1200:
+                log.close()      # the stream's next commit finds the log closed
+            yield (i, None)
+
+    def show(message, category, *args, **kwargs):
+        if category is RuntimeWarning and hook != "returns":
+            raise hook("the hook's own error")
+
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            warnings.simplefilter("always", RuntimeWarning)
+            warnings.showwarning = show
+            with pytest.raises(_timelog.TimelogError if hook == "returns" else hook) as ei:
+                log.extend(rows(), insert_on_error=True)
+    finally:
+        warnings.showwarning = shown
+    assert not getattr(ei.value, "__notes__", None), "a note counts rows that went with the closed log"
+    assert (str(ei.value), ei.value.__cause__) == (
+        "Timelog is closed" if hook == "returns" else "the hook's own error", None)
+    assert log.closed
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 

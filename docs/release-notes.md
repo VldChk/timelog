@@ -949,9 +949,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `TimelogError`, raised from that error (F-423).
 - A warning hook that reopened the log as `extend()` closed its input went unseen when a signal handler's exception
   cut the reopen short after its open, or when the reopen ran in code that the read of the stream's note ran: the
-  stream's error, or the hook's own, kept the note. Now the check compares the count of opens of the stream's first
-  commit, which the C stream hands over, and the hook's error takes its note from that count, so no code of the
-  error's runs before it (F-423).
+  stream's error, or the hook's own, kept the note. Now the check compares the count of opens that the C stream
+  hands over, that of its first commit or of the commit that found the log closed, and the hook's error takes the
+  note the stream's error took, by the count the stream hands over with it: none after a close and a reopen since
+  the first commit. No code of the error's runs before it (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
   payload's `__del__` reopened the log as `extend()` closed the input or released the rows it had not stored, raised
   "Timelog is closed" on an open, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from it
