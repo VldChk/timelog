@@ -286,8 +286,8 @@ commits change only the documentation.
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
   benchmark methodology jobs passed. One core test fails now and then on these runners, as it did on 3.13 and
-  3.15 in earlier runs (F-394): `f104_switch_beside_readers` needs its reader threads to finish a scan before
-  the writer stops, and Windows can start them late. No outcome of the library failed.
+  3.15 in earlier runs (F-394): `f104_switch_beside_readers` needs each of its two reader threads to start a scan
+  before the writer sets its stop flag, and Windows can start them late. No outcome of the library failed.
 - These builds compile the mutex owner check as a relaxed atomic (F-035) and `TL_ASSERT`'s string under `/WX`
   (F-040). MSVC Release builds compile without a C4702 pragma (F-112) and an `<intrin.h>` include (F-117).
 - On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at 4,294,967,295 ms waits 49.7 days, not forever (F-036).
@@ -296,8 +296,9 @@ commits change only the documentation.
   changed, and passed the C tests and the Python tests.
 - macOS's timer signal lands late, and two timing bounds of the durability slice, a harness in the Python tests,
   failed there in earlier runs. The slice now counts a stream's Ctrl-C stops before the input's end, not one stop
-  before its half. In Release builds on macOS it holds no floor on how many timer Ctrl-Cs land inside a call
-  (F-393); each one that lands is still checked.
+  before its half, and on macOS as on Linux needs two of them in its 40 programs. In Release builds on macOS it
+  holds no floor on how many of the timer Ctrl-Cs aimed at a write or a delete land inside that call (F-393); each
+  one that lands is still checked.
 - Linux on arm64: the test jobs on 3.13 and 3.14t passed natively, and so did the cp314t aarch64 wheel's build and
   tests.
 
