@@ -5074,9 +5074,10 @@ def test_f445_a_reopen_as_extend_takes_an_error_before_its_first_commit_fails_th
     stream released the rows it had not stored, left that error on the reopened, empty log: "Timelog is closed" from
     the input's own read of the log it closed, or a ValueError that names the floor the reopen took away. The stream
     stakes the open it took the error in now, before the release: the lifecycle rule's TimelogError, raised from the
-    error, with 0 rows. A close alone keeps the error, the log closed."""
+    error, with 0 rows. A close alone keeps the error, the log closed. The finalizer records the line of extend() it
+    ran under: the C stream's release runs no frame of its own, so that is the native call's."""
     log = Timelog(maintenance="disabled", min_ts=10 if error == "row_below_the_floor" else None)
-    armed = []
+    armed, fired = [], []
 
     def change():
         if not log.closed:
@@ -5088,6 +5089,7 @@ def test_f445_a_reopen_as_extend_takes_an_error_before_its_first_commit_fails_th
         def __del__(self):
             if armed:
                 armed.clear()
+                fired.append(traceback.extract_stack(sys._getframe(1), limit=1)[0].line)
                 change()
 
     def rows():
@@ -5105,14 +5107,17 @@ def test_f445_a_reopen_as_extend_takes_an_error_before_its_first_commit_fails_th
             "row_below_the_floor": ValueError}[error]
     text = {"input": "the source went away", "own_read_of_the_closed_log": "Timelog is closed",
             "row_below_the_floor": "timestamp 5 is below min_ts boundary (10)"}[error]
-    takes = contextlib.nullcontext([None]) if act == "reopen_in_the_release" else _as_extend_takes(kind, change)
+    release = act == "reopen_in_the_release"
+    takes = contextlib.nullcontext(fired) if release else _as_extend_takes(kind, change)
     with takes as ran, pytest.raises(Exception) as ei:   # its class asserted below
         log.extend(rows())
-    assert (ran, armed) == ([None], []), "the log was not changed as planned"
+    want = ["_CTimelog._extend(self, stream, mostly_ordered, stake)"] if release else [None]
+    assert (ran, armed) == (want, []), "the log was not changed as planned"
     if act == "close":
         assert (type(ei.value), str(ei.value), getattr(ei.value, "__notes__", None), log.closed) == (
             kind, text, None, True)
         return
+    assert type(ei.value) is _timelog.TimelogError, f"{type(ei.value).__name__}: {ei.value}"
     assert re.match(_F298_REOPENED.format(0), str(ei.value)), f"{type(ei.value).__name__}: {ei.value}"
     assert not getattr(ei.value, "__notes__", None)
     cause = ei.value.__cause__
@@ -5126,18 +5131,20 @@ def test_f446_a_reopen_s_floor_never_lands_on_the_engine_of_a_later_reopen():
     lock and no open counted. Another thread's reopen(min_ts=100), held between the two as a preemption holds it, here
     by a trace hook, while extend()'s input closed that engine and reopened the log with no floor: the late store put
     floor 100 on the input's engine after extend()'s first commit, and extend() returned with 10 rows stored below
-    it. The open alone sets the floor now: the log keeps no floor, and every row is above any floor in force."""
+    it. The open alone sets the floor now: the log keeps no floor, and every row is above any floor in force. The
+    schedule is asserted too: B is let go, not timed out, after the first 1,024 rows landed, and ends before the
+    input's last 10 rows."""
     import inspect
 
     log = Timelog(maintenance="disabled")
     src, first = inspect.getsourcelines(Timelog._open)
     held_at = first + next(i for i, s in enumerate(src) if "self._mostly_ordered_default = mostly_ordered_default" in s)
-    published, go, b_out = threading.Event(), threading.Event(), []
+    published, go, b_out, waited, seen = threading.Event(), threading.Event(), [], [], []
 
     def local(frame, event, arg):
         if event == "line" and frame.f_lineno == held_at:   # B's engine and its floor 100 are published
             published.set()
-            go.wait(60)
+            waited.append(go.wait(60))
         return local
 
     def tracer(frame, event, arg):
@@ -5162,8 +5169,10 @@ def test_f446_a_reopen_s_floor_never_lands_on_the_engine_of_a_later_reopen():
         log.close()                  # B's engine
         log.reopen(min_ts=None)      # the input's engine: no floor
         yield from ((1000 + i, None) for i in range(1024))   # the first commit
+        seen.append(len(log))
         go.set()
         tb.join(60)                  # B's reopen() ends on the input's engine
+        seen.append(tb.is_alive())
         yield from ((i, None) for i in range(10))
 
     try:
@@ -5173,7 +5182,8 @@ def test_f446_a_reopen_s_floor_never_lands_on_the_engine_of_a_later_reopen():
         if tb.ident is not None:
             tb.join(60)
     floor = log.min_ts_floor
-    assert (b_out, floor, len(log)) == (["returned"], None, 1034)
+    assert (b_out, waited, seen) == (["returned"], [True], [1024, False])
+    assert (floor, len(log), [t for t, _ in log][:10]) == (None, 1034, list(range(10)))
     log.close()
 
 

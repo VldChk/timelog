@@ -393,32 +393,41 @@ def test_f136_a_chunk_the_engine_refuses_raises_and_keeps_the_chunks_before_it(c
 
 _ROLLBACK_REOPEN = dedent(
     """
-    import json
+    import itertools, json
     from timelog import Timelog, _timelog
 
     out = {}
-    for shape in ("facade", "raw"):
-        for act in ("reopen", "close"):
-            log = Timelog(maintenance="disabled")
-            armed = [act]
+    for size, shape, act in itertools.product(("chunk", "short"), ("facade", "raw"), ("reopen", "close")):
+        log = Timelog(maintenance="disabled")
+        armed = [act]
 
-            class Payload:
-                def __del__(self):
-                    if armed:                       # the first payload the rollback releases
-                        log.close()
-                        if armed.pop() == "reopen":
-                            log.reopen()
+        class Payload:
+            def __del__(self):
+                if armed:                       # the first payload the rollback releases
+                    Timelog._test_alloc_faults(0, 0)
+                    log.close()
+                    if armed.pop() == "reopen":
+                        log.reopen()
 
-            rows = ((ts, Payload()) for ts in range(1100))   # the seam refuses the first chunk, 1,024 rows
-            try:
-                (_timelog.Timelog.extend if shape == "raw" else Timelog.extend)(log, rows)
-                got = "returned"
-            except Exception as e:
-                got = [type(e).__name__, str(e), getattr(e, "__notes__", None), type(e.__cause__).__name__]
-            out[shape + "-" + act] = {"got": got, "armed": armed, "closed": log.closed,
-                                      "rows": None if log.closed else len(log)}
-            if not log.closed:
-                log.close()
+        def rows():
+            if size == "chunk":   # the seam refuses the first chunk, 1,024 rows
+                yield from ((ts, Payload()) for ts in range(1100))
+            else:                 # 10 rows, the stream's last batch: every allocation fails until a payload's release
+                yield from ((ts, Payload()) for ts in range(10))
+                Timelog._test_alloc_faults(1, 1000)
+
+        if size == "short":       # its payload table exists then, and the 10 rows go below it: the commit fails
+            log.append(1000, object())
+        try:
+            (_timelog.Timelog.extend if shape == "raw" else Timelog.extend)(log, rows())
+            got = "returned"
+        except Exception as e:
+            got = [type(e).__name__, str(e), getattr(e, "__notes__", None), type(e.__cause__).__name__]
+        Timelog._test_alloc_faults(0, 0)
+        out[f"{size}-{shape}-{act}"] = {"got": got, "armed": armed, "closed": log.closed,
+                                        "rows": None if log.closed else len(log)}
+        if not log.closed:
+            log.close()
     print(json.dumps(out))
     """
 )
@@ -430,9 +439,13 @@ def test_f450_a_reopen_in_the_rollback_of_a_refused_first_commit_fails_the_exten
     __del__ closes and reopens the log. The stream read the open it took its MemoryError in after that release, so
     the error stood on the reopened, empty log, through the facade and the raw extend(). It takes the open the
     refused commit found now, read under core_lock before the rollback: the lifecycle rule's TimelogError, 0
-    records, raised from the MemoryError. A close alone keeps the MemoryError, the log closed."""
+    records, raised from the MemoryError. A close alone keeps the MemoryError, the log closed. Codex 116.13: the same
+    for a first commit of 10 rows, the stream's last batch, which the seam does not reach: Timelog._test_alloc_faults
+    fails the engine's allocation for them, out of order below a row stored first, which made the payload table."""
     _require_hooks()
     out = _run_child(_ROLLBACK_REOPEN, compat_package_root, {"TL_PY_TEST_BATCH_FAIL_CHUNK": "1"})
+    assert sorted(out) == [f"{size}-{shape}-{act}" for size in ("chunk", "short") for shape in ("facade", "raw")
+                           for act in ("close", "reopen")], out
     for case, o in out.items():
         assert o["armed"] == [] and o["got"] != "returned", f"trigger not reached: {case} {o}"
         name, msg, notes, cause = o["got"]

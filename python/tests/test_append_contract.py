@@ -238,10 +238,11 @@ class TestAppendMinTsGuard:
         tl.close()
 
     def test_reopen_changes_guard_no_stale_leak(self):
-        # The C floor is the single source of truth and is re-applied by the
-        # facade on every reopen (PyTimelog_init no longer resets it). Reopening
-        # to a DIFFERENT bound must take effect exactly for serialized lifecycle
-        # use, with no stale leak from the prior floor.
+        # The C floor is the single source of truth: the facade passes min_ts
+        # to the native open, which stores it with the engine it publishes (a
+        # raw open leaves it alone). Reopening to a DIFFERENT bound must take
+        # effect exactly for serialized lifecycle use, with no stale leak from
+        # the prior floor.
         tl = timelog.Timelog(min_ts=100)
         with pytest.raises(ValueError):
             tl.append(50, "below-old")
