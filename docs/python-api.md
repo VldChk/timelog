@@ -82,8 +82,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   runs whole before the stream, stands too, even one that names the floor the call read. An
   `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
   row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing and raises
-  `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of
-  the timestamps: a reopen from one of those has every row checked against the new floor.
+  `TimelogError` too, when the call's check, which compares the `min_ts` values, or its first commit, which counts
+  no `min_ts` as `TL_TS_MIN`, sees the new floor. A change that neither sees returns normally: one undone before
+  then, or one the check missed to a floor the commit counts as equal or with no row left to commit. Each row
+  stored is at or above the floor of the log that holds it. `extend()` reads the
+  floor after `mostly_ordered` and the `len()` of a one-argument input or of the
+  timestamps: a reopen from one of those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
   `stop_maintenance()`: those run with the thread state detached and the GIL released where there is one. A reader
   can wait for one step inside `flush()`: the seal of the memtable, which holds the lock a snapshot takes, as a
@@ -143,9 +147,10 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
   new engine, with the old options, the new ones or a mix; its `min_ts` floor is the new one, set with the engine.
   `close()` it and reopen it with the options you want.
-- A second `reopen()` (or `__init__`) while one is running, from another thread or from an argument's
-  `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization already in
-  progress")`, and the first one finishes. `min_ts` is converted by the facade before the binding starts: if its
+- A second `reopen()` (or `__init__`) while the binding opens the engine for one, from another thread or from an
+  argument's `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization
+  already in progress")`, and the first one finishes. That guard covers only the binding's open, which publishes
+  the engine with its `min_ts` floor. `min_ts` is converted by the facade before the binding starts: if its
   `__index__` calls `reopen()`, that inner call opens the log, and the outer one raises
   `TypeError("Timelog already initialized")`.
 - `with log:` closes the log at exit. If the body succeeded, an error of that `close()`, such as a reader still

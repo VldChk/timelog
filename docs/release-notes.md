@@ -952,8 +952,11 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   and the note is this call's. Another error after such a reopen, such as one of
   its input, comes with no note, as in 1.4.0. A reopen with another `min_ts` after `extend()` read the input's floor
   and before the first commit, or during the check of a sized input, stored rows below the new floor; now it stores
-  nothing and raises. One before the floor is read, from `mostly_ordered` or the first `len()`, has every row
-  checked against the new floor (F-298, F-427).
+  nothing and raises when the call's check or its first commit sees the new floor. A change that neither sees
+  returns normally: one undone before then, or one the check missed to a floor the commit counts as equal (no
+  `min_ts` counts as `TL_TS_MIN`) or with no row left to commit; each row stored is at or above the floor of the
+  log that holds it. One before the floor is read, from `mostly_ordered` or the first `len()`, has every row
+  checked against the new floor (F-298, F-427, F-446).
 - An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
   signal handler or another thread, raised that error with no note, or `TimelogBusyError` "All records were
   committed", on the reopened, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from that error,
