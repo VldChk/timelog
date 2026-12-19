@@ -65,7 +65,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   callback, a signal handler or another thread, even one that reopens it right as a commit finds it closed, makes
   that false, so the error gives way to the rule's `TimelogError`, raised from it; that holds for "Timelog is
   closed" when code `extend()` ran before it stored a row, such as the input's `__iter__` or `len()` or
-  `mostly_ordered`'s `__bool__`, closed the log too. A stop that is not an `Exception`, such as
+  `mostly_ordered`'s `__bool__`, closed the log too, and for any error the stream took
+  before its first commit, even when a payload's `__del__` reopened the log as the
+  stream released the rows it had not stored. A stop that is not an `Exception`, such as
   `KeyboardInterrupt` or `SystemExit`, comes itself, with no note: the note `extend()` put on it while only `extend()`
   held it comes off in place, even when code took the stop since, such as a `sys.monitoring` callback. On 3.13t,
   where every error counts as held, and for a held stop that cannot be copied (Write API, `extend()`, below), a stop
@@ -74,7 +76,11 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   takes the call's note only when the log was not reopened since the first commit, and none when the call's own error
   took none. That check looks for a reopen and is the last; a close alone is last seen at the input's end, as is any
   change for a call that returns. A change after the last check, such as a signal handler's as the error leaves
-  `extend()`, is not seen. An `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
+  `extend()`, is not seen. Nor is a reopen before the stream takes the error, by the input's own
+  code, such as a `finally` clause, or by another thread, as the error leaves the input: the error
+  stands, with no note after a first commit. The error of a sized input's check, which `extend()`
+  runs whole before the stream, stands too, even one that names the floor the call read. An
+  `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
   row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing and raises
   `TimelogError` too. `extend()` reads the floor after `mostly_ordered` and the `len()` of a one-argument input or of
   the timestamps: a reopen from one of those has every row checked against the new floor.
