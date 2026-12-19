@@ -2937,12 +2937,13 @@ tl_py_raise_closed_under_extend(PyTimelog* self, size_t committed)
 }
 
 /* F-423: the facade's stake, a bytearray of TL_PY_STAKE_N uint64_t, where its extend() keeps what a reopen after the C
- * stream's checks makes false: the open the call's rows went to, or the one a commit found closed; the count of the
- * rows stored; the count the error's note gives, none after a reopen since the first commit, which an error that takes
- * the error's place takes (_renote, b4-verify N-1); and the address of the error when only the stream held it as it
- * raised it, so its own note can come off it in place (F-425, _settle). Zero when the stream's error states no count
- * of rows that a reopen can make false. Code that reaches the facade's frame could resize it: one of another size takes
- * nothing and gives zero. */
+ * stream's checks makes false: the open the call's rows went to, the one a commit found closed, or, before the first
+ * commit, the one the stream took its error in (F-445); the count of the rows stored; the count the error's note
+ * gives, none after a reopen since the first commit, which an error that takes the error's place takes (_renote,
+ * b4-verify N-1); and the address of the error when only the stream held it as it raised it, so its own note can come
+ * off it in place (F-425, _settle). Zero otherwise, as after a reopen since the first commit: the error stands, with
+ * no note (F-298). Code that reaches the facade's frame could resize it: one of another size takes nothing and gives
+ * zero. */
 #define TL_PY_STAKE_N 4
 
 static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed, size_t note, uintptr_t mine)
@@ -3140,6 +3141,7 @@ error_seq:
     uint64_t opens = 0;     /* F-298: the open the first commit went to; 0 before it */
     int reopened = 0;       /* F-298: a commit found the log reopened and stored nothing */
     uint64_t shut = 0;      /* F-424, F-434: the open a commit found closed, read under core_lock */
+    uint64_t taken = 0;     /* F-445: the open the stream took its error in, read before the release runs code */
     /* F-298: the facade's check reads it at the first row too. The rows are checked against it: a reopen with
      * another floor meets the next commit's check, which names the rule, not a row's ValueError. */
     long long floor0 = tl_py_floor_now(self);
@@ -3268,6 +3270,7 @@ error_lock:   /* F-424, F-434: a commit found the log closed; shut is that open,
     Py_END_ALLOW_THREADS
 #endif
 error_stream:
+    taken = atomic_load_explicit(&self->opens, memory_order_acquire);
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
@@ -3288,11 +3291,12 @@ error_stream:
         note = 0;
     }
     (void)tl_py_not_own(self, note);
-    /* The open whose reopen makes the error false: the note's, or the one a commit found closed (F-424). The release
-     * above runs the payloads' code, and the note goes on a copy of an error other code holds, which runs its class's
-     * code (Codex 110.4): either can close and reopen the log, and the call's own error then comes. A reopen after
-     * this is the facade's to check, after its input's close (F-423). */
-    uint64_t at = shut != 0 ? shut : note > 0 ? opens : 0;
+    /* The open whose reopen makes the error false: the note's, the one a commit found closed (F-424), or, before the
+     * first commit, the one the stream took the error in (F-445). The release above runs the payloads' code, and the
+     * note goes on a copy of an error other code holds, which runs its class's code (Codex 110.4): either can close
+     * and reopen the log, and the call's own error then comes. A reopen after this is the facade's to check, after
+     * its input's close (F-423). */
+    uint64_t at = shut != 0 ? shut : note > 0 ? opens : committed == 0 ? taken : 0;
     if (at != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != at) {
         return tl_py_settle(self, committed, 0);
     }

@@ -5065,6 +5065,61 @@ def test_f444_a_reopen_between_extend_s_closed_check_and_the_binding_s_read_stor
     log.close()
 
 
+@pytest.mark.parametrize("act", ["reopen", "reopen_in_the_release", "close"])
+@pytest.mark.parametrize("error", ["input", "own_read_of_the_closed_log", "row_below_the_floor"])
+def test_f445_a_reopen_as_extend_takes_an_error_before_its_first_commit_fails_the_extend(error, act):
+    """F-445, Codex 114.1: the C stream staked no open for an error it took before its first commit, so a close and
+    reopen as extend() took it, by a sys.monitoring callback, as here, another thread, or a payload's __del__ as the
+    stream released the rows it had not stored, left that error on the reopened, empty log: "Timelog is closed" from
+    the input's own read of the log it closed, or a ValueError that names the floor the reopen took away. The stream
+    stakes the open it took the error in now, before the release: the lifecycle rule's TimelogError, raised from the
+    error, with 0 rows. A close alone keeps the error, the log closed."""
+    log = Timelog(maintenance="disabled", min_ts=10 if error == "row_below_the_floor" else None)
+    armed = []
+
+    def change():
+        if not log.closed:
+            log.close()
+        if act != "close":
+            log.reopen(min_ts=None)
+
+    class Payload:
+        def __del__(self):
+            if armed:
+                armed.clear()
+                change()
+
+    def rows():
+        for i in range(10):
+            yield (1000 + i, Payload())
+        armed.extend([1] if act == "reopen_in_the_release" else [])
+        if error == "input":
+            raise _GenError("the source went away")
+        if error == "own_read_of_the_closed_log":
+            log.close()
+            log.max_ts()   # "Timelog is closed", which the input lets out
+        yield (5, None)    # below min_ts=10: the facade's check raises its ValueError
+
+    kind = {"input": _GenError, "own_read_of_the_closed_log": _timelog.TimelogError,
+            "row_below_the_floor": ValueError}[error]
+    text = {"input": "the source went away", "own_read_of_the_closed_log": "Timelog is closed",
+            "row_below_the_floor": "timestamp 5 is below min_ts boundary (10)"}[error]
+    takes = contextlib.nullcontext([None]) if act == "reopen_in_the_release" else _as_extend_takes(kind, change)
+    with takes as ran, pytest.raises(Exception) as ei:   # its class asserted below
+        log.extend(rows())
+    assert (ran, armed) == ([None], []), "the log was not changed as planned"
+    if act == "close":
+        assert (type(ei.value), str(ei.value), getattr(ei.value, "__notes__", None), log.closed) == (
+            kind, text, None, True)
+        return
+    assert re.match(_F298_REOPENED.format(0), str(ei.value)), f"{type(ei.value).__name__}: {ei.value}"
+    assert not getattr(ei.value, "__notes__", None)
+    cause = ei.value.__cause__
+    assert (type(cause), str(cause), getattr(cause, "__notes__", None)) == (kind, text, None)
+    assert (log.closed, len(log), log.min_ts_floor) == (False, 0, None)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
