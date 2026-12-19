@@ -175,7 +175,7 @@ static void append(tl_ts_t ts, tl_handle_t h) {
 
 /* Comparison of the engine's records E[0..en) with the model slice M[i0..i1). */
 static void expect(const char* what, tl_ts_t a, tl_ts_t b, size_t i0, size_t i1) {
-    qsort(E, en, sizeof *E, cmp);
+    if (en) qsort(E, en, sizeof *E, cmp); /* F-442: E stays NULL until a check first reads a record */
     size_t k = 0, want = i1 - i0;
     while (k < en && k < want && cmp(&E[k], &M[i0 + k]) == 0) k++;
     if (k == en && k == want) return;
