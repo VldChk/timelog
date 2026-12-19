@@ -66,7 +66,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   even one that reopens it right as a commit finds it closed, makes that false, so the error gives way to the rule's
   `TimelogError`, raised from it; that holds for "Timelog is closed" when code `extend()` ran before it stored a
   row, such as the input's `__iter__` or `len()` or `mostly_ordered`'s `__bool__`, closed the log too, and for any
-  error the stream took before its first commit. A stop that is not an `Exception`, such as
+  error the stream took before its first commit but a `MemoryError` of its own as it sets up, before it reads a row,
+  which stands. A stop that is not an `Exception`, such as
   `KeyboardInterrupt` or `SystemExit`, comes itself, with no note, unless the input's close raises: the note
   `extend()` put on it while only `extend()` held it comes off in place, even when code took the stop since, such as
   a `sys.monitoring` callback; when the close raises, the stop keeps that note in the chain of what comes. On 3.13t,
