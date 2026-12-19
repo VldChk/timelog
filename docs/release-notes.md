@@ -991,9 +991,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - A `KeyboardInterrupt` or `SystemExit` that `extend()` raises after its log was closed and reopened comes with no
   note: itself when only `extend()` held it as it noted it and the input's close did not raise it again, as in
   1.4.0, so an `except Exception` clause does not take it; a held one, on 3.14t also one another thread made, as
-  its copy, raised from it; a held one that cannot
-  be copied, on any build, and any stop that must take the note on 3.13t, as `TimelogError` raised from it, and
-  that error gives way as any other (F-275, F-425).
+  itself when no note must go on or come off it, as before the first commit; else as its copy, raised from it, or,
+  when it cannot be copied, on any build, as `TimelogError` raised from it, as any stop that must take the note on
+  3.13t does, and that error gives way as any other (F-275, F-425).
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One
   that failed while it copied an `adaptive` or `compaction` dict of a class of your own left the log open on the new
   engine with the saved options of the old one (F-300). A signal handler's exception that Python raises after the
