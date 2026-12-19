@@ -183,17 +183,17 @@ def _floor_kept(log: Any, floor: int | None) -> Iterator[tuple[int, object]]:
 
 
 def _close_input(log: Any, stream: Iterable[tuple[int, object]], e: BaseException, stake: bytearray) -> None:
-    """extend()'s except clause, but its raise, after the C stream raised e: the close of its input, which raises in
-    e's place what takes it, then the last check of the lifecycle rule. The close runs code, as the skip warning's
-    hook, and so can code before it, as a monitoring callback or a signal handler: a close and reopen of the log there
-    makes e's note, "All records were committed" or "Timelog is closed" false, and e gives way to the rule's
-    TimelogError, raised from it, or a stop comes with no note (F-423, F-424, F-425). An error of that code takes the
-    note e took, unless the log was reopened since: none when e took none, as after a reopen since the first commit
-    (F-269, F-423). A stop that the C stream held alone loses its note in place and comes itself (F-425). stake is
+    """extend()'s except clause, but its raise, after the C stream raised e: the close of its input, which raises in e's
+    place what takes it, then the last check of the lifecycle rule. The close runs code, as the skip warning's hook, and
+    so can code before it, as a monitoring callback or a signal handler: a close and reopen of the log there makes e's
+    note, "All records were committed" or "Timelog is closed" false, and e gives way to the rule's TimelogError, raised
+    from it, or a stop comes with no note (F-423, F-424, F-425). An error of that code takes the note e took, unless the
+    log was reopened since: none when e took none, as after a reopen since the first commit (F-269, F-423). A stop that
+    the C stream held alone loses its note in place and comes itself when the close does not raise (F-425). stake is
     where the C stream left e's open, the counts of the rows stored and of e's note, and e's address when it held e
-    alone. A function of its own (F-395): CPython 3.13 allocates the int it pushes for a handler at a raise or call
-    past code unit 256, and when that fails it keeps the frames of the error's traceback; in the clause these lines
-    put its raises past 256. The clause keeps this call and its raise only."""
+    alone. A function of its own (F-395): CPython 3.13 allocates the int it pushes for a handler at a raise or call past
+    code unit 256, and when that fails it keeps the frames of the error's traceback; in the clause these lines put its
+    raises past 256. The clause keeps this call and its raise only."""
     try:
         if type(stream) is _GeneratorType:   # count and warn the skips now; a return ran the input to its end
             stream.close()

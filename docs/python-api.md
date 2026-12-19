@@ -68,8 +68,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `mostly_ordered`'s `__bool__`, closed the log too, and for any error the stream took
   before its first commit, even when a payload's `__del__` reopened the log as the
   stream released the rows it had not stored. A stop that is not an `Exception`, such as
-  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note: the note `extend()` put on it while only `extend()`
-  held it comes off in place, even when code took the stop since, such as a `sys.monitoring` callback. On 3.13t,
+  `KeyboardInterrupt` or `SystemExit`, comes itself, with no note, unless the input's close raises: the note
+  `extend()` put on it while only `extend()` held it comes off in place, even when code took the stop since, such as
+  a `sys.monitoring` callback; when the close raises, the stop keeps that note in the chain of what comes. On 3.13t,
   where every error counts as held, and for a held stop that cannot be copied (Write API, `extend()`, below), a stop
   that must take the call's note comes as `TimelogError` raised from it, which takes the note, and that error gives
   way as any other. An error that the input's close raises in place of the call's
@@ -245,7 +246,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   with the call's own note. An `except*` handler finds the note on the group it gets when `extend()` raised a group,
   else on the error in that group. An error other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller, is never changed, but for the note `extend()` put on a stop
-  while only `extend()` held it, which comes off after a reopen (Threads, above): a copy of its type that only
+  while only `extend()` held it, which comes off after a reopen unless the input's close raises (Threads, above):
+  a copy of its type that only
   `extend()` holds takes the note, with the error's other notes, raised from it. Making it runs the type's copy code once more, as
   `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
   `__reduce__`, `__init__` or `__setstate__`. An error the input binds to a name before it raises it counts as

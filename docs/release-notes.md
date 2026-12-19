@@ -150,7 +150,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   means the write stands, then `TimelogError`, and resume after the note's N; never retry the other write.
 - `extend()` never changes an error other code can hold, such as a failed `Future`'s,
   but for the note it put on a stop while only it held it, which comes off in place
-  after a reopen, even when code took the stop since. When it must add its note, it
+  after a reopen, even when code took the stop since, unless the input's close raises:
+  the stop then keeps that note in the chain of what comes. When it must add its note, it
   raises a copy of the error's type, or `TimelogError` when no copy can take the note, raised from the error (F-270,
   F-272, F-273). An error the input binds to a name before it raises it counts as held (F-279). To do: around
   `extend()`, catch `TimelogBusyError` first, which means the write stands, then `TimelogError` beside your own
@@ -505,9 +506,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - Under `insert_on_error=True`, the skip warning raised as an error while `extend()` closes its input carries the
   call's note, but none when the log was closed and reopened since the first commit (F-269, F-423,
   `docs/errors-and-retry-semantics.md`).
-- `extend()` changes no error other code can hold, but for the note it put on a stop while only it held it, which
-  comes off in place after a reopen, even when code took the stop since: it raises a copy of its type with the
-  call's note, or `TimelogError`, raised from the error (F-270, F-425, `docs/errors-and-retry-semantics.md`).
+- `extend()` changes no error other code can hold: when it must change one, it raises a copy of its type with the
+  call's note, or `TimelogError`, raised from the error. The one exception is the note it put on a stop while only
+  it held it, which comes off in place after a reopen, even when code took the stop since, unless the input's
+  close raises (F-270, F-425, `docs/errors-and-retry-semantics.md`).
 - A warning hook's `TimelogBusyError` at `extend()`'s close comes as `TimelogError` raised from it, as at every
   other site (F-271, `docs/errors-and-retry-semantics.md`).
 - An error that cannot take the note, such as a frozen dataclass or one whose `__notes__` is not exactly a list,
@@ -984,8 +986,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   "Timelog is closed" with no note on the open, empty log, its rows gone with the closed log. Now it raises the
   lifecycle rule's `TimelogError` (F-434).
 - A `KeyboardInterrupt` or `SystemExit` that `extend()` raises after its log was closed and reopened comes with no
-  note: itself when only `extend()` held it as it noted it, as in 1.4.0, so an `except Exception` clause does not
-  take it; a held one, on 3.14t also one another thread made, as its copy, raised from it; a held one that cannot
+  note: itself when only `extend()` held it as it noted it and the input's close did not raise it again, as in
+  1.4.0, so an `except Exception` clause does not take it; a held one, on 3.14t also one another thread made, as
+  its copy, raised from it; a held one that cannot
   be copied, on any build, and any stop that must take the note on 3.13t, as `TimelogError` raised from it, and
   that error gives way as any other (F-275, F-425).
 - A `reopen()` or `configure()` that raises opens nothing and saves nothing: the log keeps the options it had. One

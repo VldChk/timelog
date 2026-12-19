@@ -121,7 +121,8 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
 - `extend()` never changes an error that other code can hold, such as the exception a failed
   `concurrent.futures.Future` raises to every caller of `result()`, but for the note it put on a
   stop while only it held it, which comes off in place after a reopen, even when code took the
-  stop since (`docs/python-api.md`, Threads). When the call must add its note or drop another
+  stop since, unless the input's close raises: the stop then keeps that note in the chain of what
+  comes (`docs/python-api.md`, Threads). When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
   call's own, and has the original as its `__cause__`. Making it runs the type's copy code once more, as
   `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
