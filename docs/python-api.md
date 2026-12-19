@@ -154,11 +154,15 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
   new engine, with the old options, the new ones or a mix; its `min_ts` floor is the new one, set with the engine.
   `close()` it and reopen it with the options you want.
-- A second `reopen()` (or `__init__`) while the binding opens the engine for one, from another thread or from an
-  argument's `__index__` / `__float__` that the binding converts, raises `TimelogError("Timelog initialization
-  already in progress")`, and the first one finishes. That guard covers only the binding's open, which publishes
-  the engine with its `min_ts` floor. `min_ts` is converted by the facade before the binding starts: if its
-  `__index__` calls `reopen()`, that inner call opens the log, and the outer one raises
+- A second `reopen()` (or `__init__`) that reaches the binding's open while it opens the engine for another call,
+  from another thread or from an argument's `__index__` / `__float__` that the binding converts, raises
+  `TimelogError("Timelog initialization already in progress")`. The first call finishes when the second came from
+  another thread; when it came from the first call's own conversion, the first goes on only if the conversion
+  handles that error and returns a valid value, else it raises the error and opens nothing. A `reopen()` nested in
+  a log's first open does not reach the guard: the log has no options to reopen yet, so the facade raises
+  `TimelogError("Timelog is closed")`, which the conversion meets the same way. That guard covers only the
+  binding's open, which publishes the engine with its `min_ts` floor. `min_ts` is converted by the facade before the
+  binding starts: if its `__index__` calls `reopen()`, that inner call opens the log, and the outer one raises
   `TypeError("Timelog already initialized")`.
 - `with log:` closes the log at exit. If the body succeeded, an error of that `close()`, such as a reader still
   open, propagates and the log stays open. If the body raised while a reader is open (an iterator, a `PageSpan`,
