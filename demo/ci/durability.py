@@ -3581,8 +3581,9 @@ def batch(a, modes):
     total, fails, done, failed, stop = Counter(), [], [], [], threading.Event()
 
     def go(ch):
+        got = Counter()   # this chunk's reach, summed on the calling thread: two workers' Counter.update lose counts
         if stop.is_set():
-            return
+            return got
         cmd = [sys.executable, os.path.abspath(__file__), "--child", ",".join(sorted(modes)) or "-", str(int(a.stop)),
                *map(str, ch)]
         try:
@@ -3591,15 +3592,15 @@ def batch(a, modes):
         except subprocess.TimeoutExpired as e:
             out, rc = (e.stdout or b"").decode(errors="replace"), "hung"
         lines, ended = out.splitlines(), []
-        for ln in lines:
+        for ln in lines:   # ended takes this child's seed, never the last one another worker appended (F-454)
             if ln.startswith("DONE "):
                 _, seed, js = ln.split(" ", 2)
-                total.update(json.loads(js))
-                done.append(int(seed))
-                ended.append(done[-1])
+                got.update(json.loads(js))
+                ended.append(int(seed))
+                done.append(ended[-1])
             elif ln.startswith("FAILED durability:"):
-                failed.append(int(ln.split(":")[1]))
-                ended.append(failed[-1])
+                ended.append(int(ln.split(":")[1]))
+                failed.append(ended[-1])
         bad = [ln for ln in lines if ln.startswith(("FAILED ", "replay: "))]
         started = [int(x) for ln in lines if ln.startswith("START ") for x in ln.split()[1:]]
         running = next((x for x in started if x not in ended), None)
@@ -3614,8 +3615,10 @@ def batch(a, modes):
             fails.append("\n".join(bad + ["  " + ln for ln in lines[-12:] if not ln.startswith(("DONE", "START"))]))
             if a.stop:
                 stop.set()
+        return got
     with cf.ThreadPoolExecutor(a.jobs) as ex:
-        list(ex.map(go, chunks))
+        for got in ex.map(go, chunks):
+            total.update(got)
     for f in fails:
         print(f, flush=True)
     # a child that ends early, with any exit status, leaves programs that never ran (dur-l-11); --stop skips them

@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import threading
 import time
 import tomllib
 import types
@@ -2071,6 +2072,33 @@ class DurabilityHarnessTests(unittest.TestCase):
                         self.assertEqual(rc, int(bool(low)), said.getvalue())
                         self.assertEqual(re.findall(r"FAILED durability:floors - reach below its floor: (.*)",
                                                     said.getvalue()), low)
+
+    def test_f454_two_workers_lose_no_reach_count(self) -> None:
+        # Codex 116.9: batch()'s --jobs workers summed their children's reach into one Counter, and Counter.update
+        # reads a count, then writes it: a worker that read before the other wrote lost the other's count, and a
+        # floor could fail on reach that ran. Here each update of a worker's reads, waits for the other worker's to
+        # read, then writes; two children of ten programs, each program reaching k once, sum to 20.
+        dur, both = _durability(), threading.Barrier(2, timeout=60)
+
+        class Yielding(dur.Counter):
+            def update(self, other=None, /, **kw) -> None:
+                if other is None or threading.current_thread() is threading.main_thread():
+                    return super().update(other, **kw)
+                old = {k: self[k] for k in other}
+                both.wait()
+                for k, v in other.items():
+                    self[k] = old[k] + v
+
+        def child(cmd: list, **kw) -> subprocess.CompletedProcess:
+            out = "".join(f"START {s}\nDONE {s} {{\"k\": 1}}\n" for s in cmd[5:])
+            return subprocess.CompletedProcess(cmd, 0, out.encode())
+
+        a, said = argparse.Namespace(first=1, count=20, jobs=2, stop=False, floors=False, timeout=5), io.StringIO()
+        with (mock.patch.object(dur, "Counter", Yielding), mock.patch.object(dur.subprocess, "run", child),
+              contextlib.redirect_stdout(said)):
+            self.assertEqual(dur.batch(a, set()), 0, said.getvalue())
+        self.assertIn("durability: 20 programs passed, 0 failed", said.getvalue())
+        self.assertEqual(re.findall(r"^reach: (.*)$", said.getvalue(), re.MULTILINE), ["k 20"], said.getvalue())
 
     @unittest.skipUnless(BUILT, "runs a soak program: needs the built package")
     def test_f426_the_soak_fails_a_close_that_keeps_its_shared_payload(self) -> None:
