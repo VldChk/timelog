@@ -42,7 +42,7 @@ FULL = ["c-asan", "c-bind-314t", "c-tsan", "c-rel", "py-312", "py-313", "py-314"
 FULL += ["oracle", "fuzz"]  # rigor = the full tier with long oracle and fuzz budgets
 FULL += ["py-314t-hooks", "py-313-hooks", "durability"]
 FULL += ["c-bind-312"]  # F-259: the only leg that links a static libpython
-FT_KEYS = {"314t", "dbgft"}
+FT_KEYS = {"314t", "dbgft", "tsanft"}   # the free-threaded interpreters: each runs with PYTHON_GIL=0
 # Scenarios the lab legs must run: the whole lab, and ft-tsan-full's two concurrent domains. A commit that adds or
 # deletes a scenario changes these numbers; a domain that stops importing or registering fails the leg (F-183).
 LAB_ALL = 126

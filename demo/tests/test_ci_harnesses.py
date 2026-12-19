@@ -1843,6 +1843,26 @@ class MatrixMachineryTests(unittest.TestCase):
                     self.assertRaisesRegex(vm.Fail, "replayed its corpus and ran no new input"):
                 vm.leg_fuzz(leg)
 
+    def test_f455_every_free_threaded_durability_row_runs_without_the_gil(self) -> None:
+        # Codex 116.16: the rigor campaign set PYTHON_GIL=0 for 314t and dbgft only, so its tsanft row took the
+        # caller's PYTHON_GIL, and with PYTHON_GIL=1 ran its threads with the GIL and passed. Each row's interpreter,
+        # with the PYTHON_GIL it runs with:
+        gil = set()
+
+        def run(cmd: list, log: object, env: dict, **kw) -> tuple:
+            gil.add((next(str(c)[4:] for c in cmd if str(c).startswith("/py/")), env.get("PYTHON_GIL")))
+            return 0, "durability: 1 programs passed\n"
+
+        with tempfile.TemporaryDirectory() as td:
+            leg = mock.Mock(notes=[], a=argparse.Namespace(tier="rigor", jobs="2", dur_scale=0.001, root=Path(td)))
+            with (mock.patch.object(vm, "interp", lambda key: f"/py/{key}"), mock.patch.object(vm, "run", run),
+                  mock.patch.object(vm, "gcc_lib", lambda name: name),
+                  mock.patch.object(vm, "tsan_count", return_value=0),
+                  mock.patch.object(vm.subprocess, "run", return_value=types.SimpleNamespace(stdout="abcdef0\n"))):
+                vm.leg_durability(leg)
+        ft = ("314t", "dbgft", "tsanft")
+        self.assertEqual(gil, {(key, "0" if key in ft else None) for key, *_ in vm.DUR_CAMPAIGN})
+
     def test_f186_a_skip_is_not_green_in_the_full_tier(self) -> None:
         def legs(*pairs: str) -> list[dict]:
             return [{"leg": n, "status": s} for n, s in zip(pairs[::2], pairs[1::2])]
