@@ -4,12 +4,15 @@
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full|rigor] [--legs a,b] [--jobs N] [--parallel N]
                                        [--fuzz-seconds S] [--perf-base TREE_OR_REF|A..B] [--perf-reps N]
 
-Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, and TSANFT for a free-threaded CPython built
-with --with-thread-sanitizer); each needs pytest and pytest-timeout. The lab legs run the tracked files of <tree>/lab.
-The pkg leg needs network access to PyPI (pip). A leg whose prerequisite is missing is SKIP, never PASS, and the
-summary lists every SKIP with its reason. No TSan run takes a suppressions file: the Python TSan legs count reports
-with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR [--gil-build]). The pkg leg
-checks the sdist's top level as packaging-pr does (validate_matrix.py sdist-check SDIST).
+Interpreters come from TL_PY_<KEY> (KEY: 312 313 314 314T DBG DBGFT, TSANFT for a free-threaded CPython built
+with --with-thread-sanitizer, and 315 for the rigor tier's durability campaign); each needs pytest and pytest-timeout.
+The lab legs run the tracked files of <tree>/lab. A leg whose interpreter, lab/ or clang (fuzz) is missing is SKIP,
+never PASS, and so is perf without --perf-base once its gate tests (benchmarks/test_ab.py) pass; the summary lists
+every SKIP with its reason. The durability leg fails instead when an interpreter it names is missing, and any other
+missing prerequisite fails its leg as a failed command does: the pkg leg's pip needs network access to PyPI, and a
+typing tool that gives no usable report fails the typing leg. No TSan run takes a suppressions file: the Python TSan
+legs count reports with tsan_findings, as CI's TSan jobs do (validate_matrix.py tsan-gate LOG REPORT_DIR
+[--gil-build]). The pkg leg checks the sdist's top level as packaging-pr does (validate_matrix.py sdist-check SDIST).
 Writes DIR/summary.json and DIR/summary.md, one log per leg in DIR/logs; exits 1 if any leg failed, 3 if a tier
 skipped a leg (perf without --perf-base excepted): a skip is not green.
 """

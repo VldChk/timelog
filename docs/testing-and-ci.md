@@ -64,7 +64,7 @@ Current release support gates:
 and sanitizer, grouped in legs. A release's "validation matrix green" means a tier of it
 on the private tip, before `lab/` is filtered out: only there do the lab legs and the
 mutation leg run. On a pushed commit the full tier gives SKIP for those three legs, and
-for perf without `--perf-base`, and exits 3 when no leg fails, by design. For
+for perf without `--perf-base` once its gate tests pass, and exits 3 when no leg fails, by design. For
 1.5.0 the rigor tier ran every leg but mutation, which moves to 2.0, and perf, in whose
 place `benchmarks/ab.py` compared the release with 1.4.0. The release note says that the
 tier ran on a private commit whose tree differs from the tag's only in `lab/`.
@@ -76,10 +76,14 @@ python3 demo/ci/validate_matrix.py --root DIR --legs c-tsan,py-313    # the legs
 ```
 
 Interpreters come from the `TL_PY_<KEY>` variables (`312`, `313`, `314`, `314T`, `DBG`,
-`DBGFT`, `TSANFT`; the rigor tier's durability campaign also needs `315`). A leg whose prerequisite is missing is
-SKIP, with its reason in the summary, and the run then exits 3 if no leg failed and 1 if one did: a skip is not
-green. Two exceptions: perf without `--perf-base` is SKIP and leaves the exit code as it is, and the `durability`
-leg fails when an interpreter it names is missing.
+`DBGFT`, `TSANFT`; the rigor tier's durability campaign also needs `315`). A leg is SKIP, with its reason in the
+summary, when a prerequisite the driver checks is missing: an interpreter (its variable unset or naming no file),
+`lab/` (the lab legs and `mutation`), `clang` (`fuzz`), or `--perf-base` (perf, which runs its gate tests,
+`benchmarks/test_ab.py`, first and fails when they fail). The run then exits 3 if no leg failed and 1 if one did: a
+skip is not green. Two exceptions: perf without `--perf-base` is SKIP and leaves the exit code as it is, and the
+`durability` leg fails when an interpreter it names is missing. Any other missing prerequisite fails its leg, as a
+failed command does: the `pkg` leg's pip install with no network access to PyPI, or a typing tool that gives no
+usable report.
 
 The `lab-313` and `lab-314t` legs and half of `ft-tsan-full` run `lab/`, a private
 differential and property suite that only the maintainer's checkout holds. No CI
