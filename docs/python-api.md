@@ -169,8 +169,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   a log's first open does not reach the guard: the log has no options to reopen yet, so the facade raises
   `TimelogError("Timelog is closed")`, which the conversion meets the same way. That guard covers only the
   binding's open, which publishes the engine with its `min_ts` floor. `min_ts` is converted by the facade before the
-  binding starts: if its `__index__` calls `reopen()`, that inner call opens the log, and the outer one raises
-  `TypeError("Timelog already initialized")`.
+  binding starts: in a `reopen()`, if its `__index__` calls `reopen()`, that inner call opens the log, and the outer
+  one raises `TypeError("Timelog already initialized")`; in a first open that inner `reopen()` raises
+  `TimelogError("Timelog is closed")`, as above.
 - `with log:` closes the log at exit. If the body succeeded, an error of that `close()`, such as a reader still
   open, propagates and the log stays open. If the body raised while a reader is open (an iterator, a `PageSpan`,
   an exported memoryview), the body's exception propagates and the log closes the way its finalizer does: it reads

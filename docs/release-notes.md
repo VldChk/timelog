@@ -1051,9 +1051,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   lets it out makes the outer call raise it, with nothing opened. That guard
   covers only the binding's open, which publishes the engine with its `min_ts`
   floor.
-  `min_ts` is converted by the facade first: a `reopen()` from its `__index__`
-  opens the log, and the outer call raises `TypeError: Timelog already
-  initialized`. Nothing leaks either way.
+  `min_ts` is converted by the facade first: in a `reopen()`, a `reopen()`
+  from its `__index__` opens the log, and the outer call raises `TypeError:
+  Timelog already initialized`; in a first open that `reopen()` raises
+  `TimelogError("Timelog is closed")`, as above. Nothing leaks either way.
 - Free-threaded 3.14t: `close()` or `reopen()` on a log its finalizer closed
   while a reader was open no longer frees the payload bookkeeping under a
   call running in another thread.
