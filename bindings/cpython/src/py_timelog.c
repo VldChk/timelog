@@ -3143,6 +3143,7 @@ error_seq:
     int reopened = 0;       /* F-298: a commit found the log reopened and stored nothing */
     uint64_t shut = 0;      /* F-424, F-434: the open a commit found closed, read under core_lock */
     uint64_t taken = 0;     /* F-445: the open the stream took its error in, read before the release runs code */
+    uint64_t cur0 = 0;      /* F-452: the log's open as error_stream starts, before the release runs code */
     /* F-298: the facade's check reads it at the first row too. The rows are checked against it: a reopen with
      * another floor meets the next commit's check, which names the rule, not a row's ValueError. */
     long long floor0 = tl_py_floor_now(self);
@@ -3274,7 +3275,8 @@ error_stream:
     /* F-450: with no row stored, opens is set only by a first commit that stored nothing: one the engine refused,
      * whose open was read under core_lock before its rollback released the chunk and so ran the payloads' code (the
      * error was taken in that open), or one that found another floor, which returns below before taken is used. */
-    taken = opens != 0 ? opens : atomic_load_explicit(&self->opens, memory_order_acquire);
+    cur0 = atomic_load_explicit(&self->opens, memory_order_acquire);
+    taken = opens != 0 ? opens : cur0;
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
@@ -3295,12 +3297,13 @@ error_stream:
         note = 0;
     }
     (void)tl_py_not_own(self, note);
-    /* The open whose reopen makes the error false: the note's, the one a commit found closed (F-424), or, before the
-     * first commit, the one the stream took the error in (F-445). The release above runs the payloads' code, and the
-     * note goes on a copy of an error other code holds, which runs its class's code (Codex 110.4): either can close
-     * and reopen the log, and the call's own error then comes. A reopen after this is the facade's to check, after
-     * its input's close (F-423). */
-    uint64_t at = shut != 0 ? shut : note > 0 ? opens : committed == 0 ? taken : 0;
+    /* The open whose reopen makes the error false: the one a commit found closed (F-424); before the first commit, the
+     * one the stream took the error in (F-445); after it, the first commit's, when the log was still in that open as
+     * this label started (F-452), else none: a reopen before the stream took the error leaves it, with no note. The
+     * release above runs the payloads' code, and the note goes on a copy of an error other code holds, which runs its
+     * class's code (Codex 110.4): either can close and reopen the log, and the call's own error then comes. A reopen
+     * after this is the facade's to check, after its input's close (F-423). */
+    uint64_t at = shut != 0 ? shut : committed == 0 ? taken : cur0 == opens ? opens : 0;
     if (at != 0 && atomic_load_explicit(&self->opens, memory_order_acquire) != at) {
         return tl_py_settle(self, committed, 0);
     }

@@ -5177,6 +5177,57 @@ def test_f446_a_reopen_s_floor_never_lands_on_the_engine_of_a_later_reopen():
     log.close()
 
 
+@pytest.mark.parametrize("raw", [False, True], ids=["facade", "raw"])
+@pytest.mark.parametrize("act", ["reopen", "close"])
+@pytest.mark.parametrize("error", ["own_read_of_the_closed_log", "input"])
+def test_f452_a_reopen_in_the_release_after_the_first_commit_fails_the_extend(error, act, raw):
+    """F-452, Codex 116.8: after the C stream's first commit the input lets out an error, "Timelog is closed" from its
+    own read of the log it closed, or its own, and a payload's __del__ closes and reopens the log as the stream releases
+    the rows it had not stored. That reopen dropped the note and the open the stream staked, so the error stood on the
+    reopened, empty log, the 1,024 rows the call stored gone with the closed log. The stream keeps the first commit's
+    open when the log was still in it as the stream took the error: the lifecycle rule's TimelogError, raised from the
+    error, with the 1,024 rows. A close alone keeps the error and its note, the log closed."""
+    log = Timelog(maintenance="disabled")
+    armed, events = [], []
+
+    class Payload:
+        def __del__(self):
+            if armed:
+                armed.clear()
+                events.append("released, the log closed" if log.closed else "released, the log open")
+                if not log.closed:
+                    log.close()
+                if act == "reopen":
+                    log.reopen()
+
+    def rows():
+        yield from ((i, None) for i in range(1024))   # the first commit
+        yield (1024, Payload())   # a temporary pair: once the stream reads the next row, only it holds the payload
+        yield (1025, None)
+        armed.append(1)
+        if error == "own_read_of_the_closed_log":
+            log.close()
+            log.max_ts()   # "Timelog is closed", which the input lets out
+        raise _GenError("the source went away")
+
+    kind, text, state = ((_timelog.TimelogError, "Timelog is closed", "closed") if error == "own_read_of_the_closed_log"
+                         else (_GenError, "the source went away", "open"))
+    with pytest.raises(Exception) as ei:   # its class asserted below
+        (_timelog.Timelog.extend if raw else Timelog.extend)(log, rows())
+    assert (armed, events) == ([], [f"released, the log {state}"]), "the release did not run the change"
+    if act == "close":
+        assert (type(ei.value), str(ei.value), getattr(ei.value, "__notes__", None), log.closed) == (
+            kind, text, [_NOTE.format(1024)], True)
+        return
+    assert type(ei.value) is _timelog.TimelogError, f"{type(ei.value).__name__}: {ei.value}"
+    assert re.match(_F298_REOPENED.format(1024), str(ei.value)), str(ei.value)
+    assert not getattr(ei.value, "__notes__", None)
+    cause = ei.value.__cause__
+    assert (type(cause), str(cause), getattr(cause, "__notes__", None)) == (kind, text, None)
+    assert (log.closed, len(log)) == (False, 0)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
