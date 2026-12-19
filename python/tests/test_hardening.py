@@ -5316,6 +5316,112 @@ def test_f453_the_raw_extend_releases_the_refused_row_before_the_rows_it_had_not
     log.close()
 
 
+_F459_T = 10**15   # above the unit bound: a log opened without time_unit warns on it
+
+
+def _f459_write(call, ts, floor, first_floor=None):
+    """call writes the rows ts into a log opened with min_ts=first_floor and no time_unit, whose time-unit warning's
+    hook closes the log and reopens it with min_ts=floor, at its first run. Returns the call's error (the lifecycle
+    rule's TimelogError by name), the hook's runs, then the log's state: closed, rows, floor, each payload's refcount
+    change and how many payloads gc reaches through the log, which reports those of its live-handle table."""
+    import array
+    import gc
+    import operator
+    import warnings
+
+    log = Timelog(maintenance="disabled", min_ts=first_floor)
+    objs = [object() for _ in ts]
+    base = [sys.getrefcount(o) for o in objs]
+    ran, err = [], None
+
+    def show(*args, **kwargs):
+        ran.append(1)
+        if len(ran) == 1:
+            log.close()
+            log.reopen(min_ts=floor)
+
+    write = {"append": lambda: log.append(ts[0], objs[0]), "setitem": lambda: operator.setitem(log, ts[0], objs[0]),
+             "bulk_append": lambda: log.bulk_append(array.array("q", ts), objs),
+             "extend": lambda: log.extend(list(zip(ts, objs)))}[call]
+    shown = warnings.showwarning   # catch_warnings does not restore it on 3.14t, whose warnings are context-aware
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always", UserWarning)
+            warnings.showwarning = show
+            try:
+                write()
+            except (ValueError, _timelog.TimelogError) as e:
+                lifecycle = re.match(_F298_REOPENED.format(0), str(e))
+                err = "the lifecycle rule's" if lifecycle else f"{type(e).__name__}: {e}"
+    finally:
+        warnings.showwarning = shown
+    gc.collect()
+    after = [sys.getrefcount(o) for o in objs]   # counted as base was: no zip tuple holds o
+    seen = sum(any(r is o for r in gc.get_referents(log)) for o in objs)
+    out = (err, len(ran), log.closed, [t for t, _ in log], log.min_ts_floor, [a - b for a, b in zip(after, base)], seen)
+    log.close()
+    return out
+
+
+def test_f459_a_reopen_in_the_unit_warning_s_hook_meets_the_floor_of_the_log_the_rows_go_into():
+    """F-459, Codex 116.3, panel P-1: append(), log[ts] = obj and bulk_append() compared each row with the min_ts floor
+    they read before the time-unit warning, whose hook runs the caller's code. A hook that closed the log and reopened
+    it with a floor above a row had the call store that row below the floor of the log that holds it, and return. The
+    calls compare the row, or the batch's smallest timestamp, with the floor published with the engine they store
+    into, under the lock that publishes it: a row below it raises the ValueError that names that floor, the log stays
+    open and empty, and each payload's reference and live-table entry are given back. Of the two batches, one has its
+    smallest row before the row that warns; the other has it after, where the row loop, which reads the floor again
+    after a warning, refuses it before its own warning. A reopen with a lower floor or none stores the rows. extend(),
+    the control, keeps the lifecycle rule's TimelogError for a floor change and stores the rows when the floor
+    stays."""
+    T = _F459_T
+    got = {(call, tuple(ts), floor): _f459_write(call, ts, floor)
+           for call, ts in (("append", [T]), ("setitem", [T]), ("bulk_append", [T]), ("bulk_append", [5, T]),
+                            ("bulk_append", [T + 5, T]), ("extend", [T]))
+           for floor in (min(ts) + 1, 1, None)}
+    one = f"ValueError: timestamp {T} is below min_ts boundary ({T + 1})"
+    bulk = "ValueError: bulk_append() timestamp {} at index {} is below min_ts {}"
+    want = {}
+    for call in ("append", "setitem", "bulk_append", "extend"):
+        refused = {"bulk_append": bulk.format(T, 0, T + 1), "extend": "the lifecycle rule's"}.get(call, one)
+        want[call, (T,), T + 1] = (refused, 1, False, [], T + 1, [0], 0)
+        want[call, (T,), 1] = (("the lifecycle rule's", 1, False, [], 1, [0], 0) if call == "extend" else
+                               (None, 1, False, [T], 1, [1], 1))
+        want[call, (T,), None] = (None, 1, False, [T], None, [1], 1)
+    want["bulk_append", (5, T), 6] = (bulk.format(5, 0, 6), 1, False, [], 6, [0, 0], 0)
+    want["bulk_append", (T + 5, T), T + 1] = (bulk.format(T, 1, T + 1), 1, False, [], T + 1, [0, 0], 0)
+    for ts, runs in (((5, T), 1), ((T + 5, T), 2)):   # the reopen arms the warning again: T warns once more
+        for floor in (1, None):
+            want["bulk_append", ts, floor] = (None, runs, False, sorted(ts), floor, [1, 1], 2)
+    assert got == want
+
+
+def test_f459_bulk_append_checks_the_rows_after_the_unit_warning_against_the_floor_its_hook_left():
+    """F-459, the mirror: bulk_append() checked every row against the min_ts floor it read before its first row. On a
+    log with min_ts=T, the row at T warned, the warning's hook reopened the log with a lower floor or none, and the
+    next row, 5, raised a ValueError that named T, a floor the log no longer had, with nothing stored. The floor is
+    read again after a row's unit check now: with no floor or floor 1 both rows are stored; with floor 6 the row at 5
+    is refused by the ValueError that names 6. A row below the floor still raises before its own warning, also under
+    -W error, and leaves the warning armed."""
+    import array
+    import warnings
+
+    T = _F459_T
+    got = {floor: _f459_write("bulk_append", [T, 5], floor, first_floor=T) for floor in (None, 1, 6)}
+    refused = "ValueError: bulk_append() timestamp 5 at index 1 is below min_ts 6"
+    assert got == {None: (None, 1, False, [5, T], None, [1, 1], 2), 1: (None, 1, False, [5, T], 1, [1, 1], 2),
+                   6: (refused, 1, False, [], 6, [0, 0], 0)}
+    log = Timelog(maintenance="disabled", min_ts=T)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match=f"^bulk_append\\(\\) timestamp {T - 1} at index 0 is below min_ts {T}$"):
+            log.bulk_append(array.array("q", [T - 1, T]), [None, None])
+        with pytest.raises(UserWarning, match="looks like microseconds"):
+            log.bulk_append(array.array("q", [T]), [None])
+    assert len(log) == 0
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
