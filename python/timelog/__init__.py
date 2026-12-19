@@ -766,7 +766,9 @@ class Timelog(_CTimelog):
         """The configured ``min_ts`` retention floor, or None.
 
         Distinct from ``min_ts()`` (the smallest timestamp currently in the
-        data). Writes below the floor raise ValueError.
+        data). Writes below the floor raise ValueError, but for an append(),
+        log[ts] = obj or bulk_append() during which the log was closed and
+        reopened (docs/python-api.md, Threads).
         """
         return _CTimelog._min_ts_floor(self)
 
