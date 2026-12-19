@@ -70,8 +70,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
 - `extend(..., insert_on_error=False)` is no longer one all-or-nothing batch, as 1.4.0 documented it. A sized
   input is checked whole, then stored chunk by chunk: an error after the check, from the objects container of
   `extend(timestamps, objects)`, a warning raised as an error or a `MemoryError`, leaves the chunks stored before it,
-  counted in the note. To do: retry only the rows after the note's count, or pass a typed buffer to `bulk_append()`,
-  one all-or-nothing engine batch.
+  counted in the note. To do: retry only the rows after the note's count, when the log was not closed since the
+  call, or pass a typed buffer to `bulk_append()`, one all-or-nothing engine batch.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
 - Configuration has new bounds (`ValueError`). `memtable_max_bytes` and `ooo_budget_bytes` are 0 or at least 256,
   `sealed_max_runs` is at most 65,536, and the adaptive `min_window` is at most `max_window`. To do: raise or lower the
@@ -147,7 +147,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   `TimelogBusyError`, alone or in an exception group, raises `TimelogError` from it, its `__cause__` (F-265, F-276).
   That other write is stored; this one stored nothing but the rows an `extend()` note names, and
   `except* TimelogBusyError` no longer takes it. To do: around such a write, catch `TimelogBusyError` first, which
-  means the write stands, then `TimelogError`, and resume after the note's N; never retry the other write.
+  means the write stands, then `TimelogError`, and resume after the note's N when the log was not closed since the
+  call; never retry the other write.
 - `extend()` never changes an error other code can hold, such as a failed `Future`'s,
   but for the note it put on a stop while only it held it, which comes off in place
   after a reopen, even when code took the stop since, unless the input's close raises:
