@@ -976,6 +976,10 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `min_ts` counts as `TL_TS_MIN`) or with no row left to commit; each row stored is at or above the floor of the
   log that holds it. One before the floor is read, from `mostly_ordered` or the first `len()`, has every row
   checked against the new floor (F-298, F-427, F-446).
+- Free-threaded 3.14t: an `append()`, `log[ts] = obj` or `bulk_append()` during which another thread closed the log
+  and reopened it with a `min_ts` above a row could store that row below the new floor and return normally. Now the
+  rows go into the log open when they are stored, checked against its floor: a row below it raises `ValueError` and
+  nothing is stored (F-459).
 - An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
   signal handler, another thread or a payload's `__del__` as the stream released the rows it had not stored (in the
   raw `_timelog.Timelog.extend`, the row it refused too), raised that error with no note, or `TimelogBusyError` "All

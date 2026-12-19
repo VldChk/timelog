@@ -51,10 +51,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `stats()`, `views()`, the properties) may run in any number of threads next to the writers. Lifecycle calls
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included. `append()`, `log[ts] = obj` and `bulk_append()` do not check this rule: when code they run, such as a
-  hook of the time-unit warning, or another thread closes and reopens the log during the call, the row goes into
-  the log open when it is stored, checked against the `min_ts` floor the call read: a reopen after that read, such
-  as the warning hook's, does not change it; one before it, such as from a timestamp's `__index__` or
-  `mostly_ordered`'s `__bool__`, has the row checked against the new floor.
+  hook of the time-unit warning, or another thread closes and reopens the log during the call, the rows go into
+  the log open when they are stored, checked against that log's `min_ts` floor.
   `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
   or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
   closed log; the reopened log holds none of them. That error carries no note: one with
@@ -98,7 +96,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `TimelogError` too, when the call's check, which compares the `min_ts` values, or its first commit, which counts
   no `min_ts` as `TL_TS_MIN`, sees the new floor. A change that neither sees returns normally: one undone before
   then, or one the check missed to a floor the commit counts as equal or with no row left to commit. Each row
-  `extend()` stores is at or above the floor of the log that holds it. `extend()` reads the
+  stored is at or above the floor of the log that holds it. `extend()` reads the
   floor after `mostly_ordered` and the `len()` of a one-argument input or of the
   timestamps: a reopen from one of those has every row checked against the new floor.
 - A reader does not wait for the whole of another thread's long call, `flush()`, `compact()`, `maint_step()` or
@@ -320,8 +318,7 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   `timestamps` must be a contiguous 1-D native-endian int64 buffer (a NumPy `int64`
   array, `array.array("q")`, or a memoryview of either); `objects` must be a concrete
   ordered sequence (list/tuple) of the same length. The whole batch is a single
-  all-or-nothing append that respects `min_ts` (but for a reopen during the call, Threads above);
-  `mostly_ordered=None` uses the
+  all-or-nothing append that respects `min_ts`; `mostly_ordered=None` uses the
   instance's `mostly_ordered_default`. Rejected inputs raise before any insert:
   non-native byte order, non-int64 item size or format, multi-dimensional or
   misaligned buffers, length mismatch (`ValueError`); non-contiguous buffers

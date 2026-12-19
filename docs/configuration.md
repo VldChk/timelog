@@ -300,9 +300,7 @@ rate, raise `memtable_max_bytes`/`sealed_max_runs`, or switch to
 ## Retention floor: `min_ts`
 
 `Timelog(min_ts=X)` installs a persistent lower bound: writes below `X`
-raise `ValueError`, but for an `append()`, `log[ts] = obj` or `bulk_append()`
-during which the log was closed and reopened, which breaks the lifecycle rule
-(`docs/python-api.md`, Threads). Read it back via `log.min_ts_floor` or
+raise `ValueError`. Read it back via `log.min_ts_floor` or
 `stats()["config"]["min_ts"]`. (This is the configuration knob; the `min_ts()`
 METHOD reports the smallest timestamp currently visible in the data.)
 

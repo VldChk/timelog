@@ -231,12 +231,11 @@ typedef struct {
      * below.
      *
      * PyTimelog_init takes the facade's floor as _min_ts_floor and publishes
-     * it in the core_lock hold that publishes the engine, so extend()'s first
-     * commit, which compares the floor under core_lock, finds the new engine
-     * with its floor (F-298: extend() refuses a reopen with another min_ts
-     * that its check or first commit sees). append() and bulk_append() read
-     * the floor before core_lock: one can store into the new engine checked
-     * against the floor it read before (F-459). A raw
+     * it in the core_lock hold that publishes the engine, so a write that
+     * finds the new engine finds its floor: append() and bulk_append()
+     * compare it under core_lock before they insert (F-459), and extend()
+     * refuses a reopen with another min_ts that its check or first commit
+     * sees (F-298). A raw
      * open without it does NOT reset these: fresh tp_alloc memory is already
      * zeroed (no guard), and resetting would briefly expose a no-guard window
      * if an append raced a reopen. A class between the facade and the binding

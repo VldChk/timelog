@@ -91,9 +91,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `with log:`): `TimelogError("could not start the background maintenance thread (OS thread limit?); ...")`. It
   succeeds again once threads are free; for many logs use `maintenance="disabled"`.
 - The binding checks arguments before any engine call: `TypeError` for a timestamp that is not an integer,
-  `OverflowError` for one outside int64, `ValueError` for reversed delete bounds, a timestamp below `min_ts` (the
-  floor the call read, `docs/python-api.md`, Threads) or a record at `TL_TS_MAX`. The call stores nothing, but for
-  the earlier chunks of an `extend()` whose input, or one of its two containers, has no `len()`, such as an iterator.
+  `OverflowError` for one outside int64, `ValueError` for reversed delete bounds, a timestamp below `min_ts` or a
+  record at `TL_TS_MAX`. The call stores nothing, but for the earlier chunks of an `extend()` whose input, or one of
+  its two containers, has no `len()`, such as an iterator.
 
 ## Retry by Call
 

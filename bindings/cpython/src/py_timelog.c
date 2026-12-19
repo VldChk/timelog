@@ -4879,9 +4879,8 @@ static PyMethodDef PyTimelog_methods[] = {
      "Single all-or-nothing batch append. mostly_ordered=None uses the\n"
      "instance's mostly_ordered_default; the flag is accepted for\n"
      "compatibility and currently ignored (sortedness is always verified).\n"
-     "Respects min_ts, but for a call during which the log was closed and\n"
-     "reopened (docs/python-api.md, Threads). A timestamp of TL_TS_MAX\n"
-     "raises ValueError and stores nothing; the largest is TL_TS_MAX - 1.\n\n"
+     "Respects min_ts. A timestamp of TL_TS_MAX raises ValueError and stores\n"
+     "nothing; the largest is TL_TS_MAX - 1.\n\n"
      "Note: TimelogBusyError means the records WERE committed; do not retry."},
 
     {"delete_range", (PyCFunction)(void(*)(void))PyTimelog_delete_range, METH_FASTCALL,

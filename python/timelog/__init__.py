@@ -262,10 +262,7 @@ class Timelog(_CTimelog):
         maintenance: Background maintenance mode. "disabled" for manual
             control, "background" for automatic. Default: "background".
         min_ts: If provided, sets a persistent lower-bound guard that
-            rejects inserts below this timestamp (raises ValueError),
-            but for an append(), log[ts] = obj or bulk_append() during
-            which the log was closed and reopened (docs/python-api.md,
-            Threads).
+            rejects inserts below this timestamp (raises ValueError).
         mostly_ordered_default: Default value for extend(mostly_ordered=...).
             If None is passed to extend(), this value is used. A hint;
             currently ignored by the engine.
@@ -771,9 +768,7 @@ class Timelog(_CTimelog):
         """The configured ``min_ts`` retention floor, or None.
 
         Distinct from ``min_ts()`` (the smallest timestamp currently in the
-        data). Writes below the floor raise ValueError, but for an append(),
-        log[ts] = obj or bulk_append() during which the log was closed and
-        reopened (docs/python-api.md, Threads).
+        data). Writes below the floor raise ValueError.
         """
         return _CTimelog._min_ts_floor(self)
 
