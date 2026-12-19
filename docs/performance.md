@@ -5,7 +5,8 @@ Primary methodology: `docs/PERFORMANCE_METHODOLOGY.md`.
 ## Measured on v1.5.0
 
 `demo/bench_api.py`, the same harness on v1.4.0 and on v1.5.0, both built with `CMAKE_BUILD_TYPE=Release`. Nanoseconds
-through the Python facade, on CPython 3.13.12. A ratio below 1 means v1.5.0 is faster:
+through the Python facade, on CPython 3.13.12. Each write and delete row runs on a fresh log of the default
+configuration but `busy_policy="silent"`. A ratio below 1 means v1.5.0 is faster:
 
 | Operation | Unit | v1.4.0 | v1.5.0 | v1.5.0 / v1.4.0 | The ratio on 3.14t |
 |---|---|---:|---:|---:|---:|
@@ -63,8 +64,8 @@ On a free-threaded build a `next_batch()` call of few rows costs more than in v1
 one item and grows (F-295): free-threaded CPython's `PyList_New(n)` can crash the process when the list's item array
 cannot be allocated, in 3.13 to 3.15 up to the patch release that fixes it (3.15.2 has the bug). A failed allocation
 of the list object itself raises `MemoryError`. On 3.14.3t `next_batch(1)` takes 1.18 times v1.4.0's time and
-`next_batch(8)` 1.14 times; on 3.13.12, which allocates the list at its size, they read 1.04 and 1.02. Other sizes
-were not timed. Each process builds a manual log of 200,000 rows, flushed and compacted as `benchmarks/micro.py`'s
+`next_batch(8)` 1.14 times; on 3.13.12, which allocates the list at its size, they read 1.04 and 1.02. Other small
+sizes were not timed. Each process builds a manual log of 200,000 rows, flushed and compacted as `benchmarks/micro.py`'s
 `loaded()` builds its 100,000, and takes the best of five loops of 100,000 `next_batch(1)` calls, or 20,000
 `next_batch(8)`, each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, on this
 release's code on 18 Dec 2026 under the balanced profile. A figure is the median of the 15 bests; the one-row figure's
