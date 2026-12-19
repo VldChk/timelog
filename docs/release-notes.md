@@ -980,7 +980,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   from that error, also before the first commit (F-423, F-445, F-452, F-453). An error the stream took after a
   reopen, such as one by the input's own `finally` clause as the error left it, stands, and so does an error raised
   by code that comes before the stream, such as a sized input's check, or a `MemoryError` of the stream as it sets
-  up, before it reads a row.
+  up, before it reads a row. So does the raw extend's error for a refused row whose payload only the binding's own
+  tuple of that row held, such as a row that is a generator: the binding releases that tuple as it refuses the row.
 - An error that a warning hook raises as `extend()` closes its input takes the call's note only when the log was not
   closed and reopened since the first commit (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
