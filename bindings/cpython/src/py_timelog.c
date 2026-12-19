@@ -88,6 +88,7 @@ static PyObject* PyTimelog_next_ts(PyTimelog* self, PyObject *const *args, Py_ss
 static PyObject* PyTimelog_prev_ts(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs);
 static PyObject* PyTimelog_validate(PyTimelog* self, PyObject* Py_UNUSED(args));
 static void PyTimelog_finalize(PyObject* self_obj);
+static long long tl_py_floor_now(PyTimelog* self);
 typedef tl_status_t (*tl_py_core_call_fn)(tl_timelog_t*);
 static int tl_py_core_call_strict(PyTimelog* self,
                                   tl_py_core_call_fn fn,
@@ -2711,8 +2712,9 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
      * release stores in PyTimelog_init's publish (and _set_min_ts_floor, which
      * the facade no longer calls): the bound read is the one stored with the
      * flag or a later store, 0 when a reopen racing this append clears the
-     * floor (py_timelog.h, F-467). Lifecycle/reopen still require external
-     * serialization against concurrent writers. */
+     * floor (py_timelog.h, F-467). A reopen after this read, by the unit
+     * warning's hook or another thread, meets the check under core_lock
+     * below (F-459). */
     if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {
         long long floor = atomic_load_explicit(&self->min_ts_floor,
                                                 memory_order_acquire);
@@ -2750,7 +2752,10 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         Py_DECREF(obj);
         return NULL;
     }
-    st = tl_append(self->tl, ts, h);
+    /* F-459: under core_lock, the floor published with the engine the row
+     * goes into; one below it is refused, as above, with nothing stored. */
+    long long floor_now = tl_py_floor_now(self);
+    st = ts_ll < floor_now ? TL_EINVAL : tl_append(self->tl, ts, h);
     st = tl_py_unlock_after_write(self, st);
 
     if (st == TL_OK) {
@@ -2769,10 +2774,15 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         goto success;
     }
 
-    /* True failure - the engine holds nothing: un-register, rollback INCREF */
+    /* True failure, or a row below that floor - the engine holds nothing:
+     * un-register, rollback INCREF, then raise, with no lock held */
     tl_py_live_unnote_n(hctx, &obj, 1);
     Py_DECREF(obj);
     tl_py_handle_ctx_decref(hctx);
+    if (ts_ll < floor_now) {
+        return PyErr_Format(PyExc_ValueError,
+            "timestamp %lld is below min_ts boundary (%lld)", ts_ll, floor_now);
+    }
     return TL_PY_RAISE_STATUS(self, st);
 
 success:
@@ -2864,8 +2874,6 @@ tl_py_finish_batch_insert(PyTimelog* self, tl_py_handle_ctx_t* hctx,
  * TL_TS_MIN for none. Returns 0, -1 with an exception set, or -2 with none
  * for a row below floor once a reopen changed the floor (F-298).
  */
-static long long tl_py_floor_now(PyTimelog* self);
-
 static int
 tl_py_parse_pair(PyTimelog* self, PyObject* item, long long floor, long long* ts, PyObject** obj)
 {
@@ -3624,22 +3632,18 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         }
     }
 
-    /* min_ts floor: snapshotted once per call with the same acquire pairing
-     * as append(). close()/reopen()/configure() are documented as externally
-     * serialized against all other users of the instance, so the floor
-     * cannot legally change mid-call; a caller who violates that contract
-     * gets unspecified floor application, never memory-unsafety. */
-    int has_floor = atomic_load_explicit(&self->has_min_ts_floor,
-                                         memory_order_acquire);
-    long long floor_v = has_floor
-        ? atomic_load_explicit(&self->min_ts_floor, memory_order_acquire)
-        : 0;
+    /* min_ts floor, TL_TS_MIN for none: read with the same acquire pairing
+     * as append(), before the rows and again after a row's unit warning,
+     * whose hook may reopen the log. A reopen since a row was checked meets
+     * the check of the batch's smallest timestamp under core_lock (F-459). */
+    long long floor_v = tl_py_floor_now(self);
+    long long min_v = TL_TS_MAX;
 
     int armed = atomic_load_explicit(&self->unit_hint, memory_order_relaxed);
     for (Py_ssize_t i = 0; i < bn; i++) {
         long long ts_ll = (long long)records[i].ts;
         if (tl_py_validate_record_ts(ts_ll) < 0 ||
-            (has_floor && ts_ll < floor_v) ||
+            ts_ll < floor_v ||
             (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
             if (!PyErr_Occurred()) {
                 PyErr_Format(PyExc_ValueError,
@@ -3653,6 +3657,10 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
             Py_DECREF(seq);
             return NULL;
         }
+        if (armed && ts_ll > TL_PY_UNIT_BOUND) {
+            floor_v = tl_py_floor_now(self);   /* F-459: after the warning's code */
+        }
+        min_v = ts_ll < min_v ? ts_ll : min_v;
         PyObject* obj = PyTuple_GET_ITEM(seq, i); /* borrowed from OUR tuple */
         Py_INCREF(obj);                           /* ownership -> the log */
         records[i].handle = tl_py_handle_encode(obj);
@@ -3672,8 +3680,12 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
             Py_DECREF(seq);
             return NULL;
         }
-        st = tl_append_batch(self->tl, records, (size_t)bn, flags);
-        *stored = 1;
+        /* F-459: under core_lock, the floor published with the engine the
+         * batch goes into; a row below it refuses the batch, as above. */
+        long long floor_now = tl_py_floor_now(self);
+        int refused = min_v < floor_now;
+        st = refused ? TL_EINVAL : tl_append_batch(self->tl, records, (size_t)bn, flags);
+        *stored = !refused;
         st = tl_py_unlock_after_write(self, st);
 
         if (st == TL_OK || st == TL_EBUSY) {
@@ -3699,15 +3711,25 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
             Py_RETURN_NONE;
         }
 
-        /* True failure (ENOMEM/EOVERFLOW/...): engine inserted nothing. */
+        /* True failure (ENOMEM/EOVERFLOW/...), or a row below that floor:
+         * engine inserted nothing. Raise with no lock held. */
         tl_py_live_unnote_n(hctx, items, (size_t)bn);
         for (Py_ssize_t i = 0; i < bn; i++) {
             Py_DECREF(PyTuple_GET_ITEM(seq, i));
         }
         tl_py_handle_ctx_decref(hctx);
+        if (refused) {   /* the check above's error, for the first row below */
+            Py_ssize_t i = 0;
+            while ((long long)records[i].ts >= floor_now) {
+                i++;
+            }
+            PyErr_Format(PyExc_ValueError,
+                "bulk_append() timestamp %lld at index %zd is below "
+                "min_ts %lld", (long long)records[i].ts, i, floor_now);
+        }
         PyMem_Free(records);
         Py_DECREF(seq);
-        return TL_PY_RAISE_STATUS(self, st);
+        return refused ? NULL : TL_PY_RAISE_STATUS(self, st);
     }
 }
 
