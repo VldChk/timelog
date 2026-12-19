@@ -2709,8 +2709,9 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
     /* min_ts floor guard (single source of truth; matches facade _check_min_ts).
      * Atomic acquire-load with flag-before-value ordering, paired with the
      * release stores in PyTimelog_init's publish (and _set_min_ts_floor, which
-     * the facade no longer calls), so append never observes the flag set
-     * against a torn bound. Lifecycle/reopen still require external
+     * the facade no longer calls): the bound read is the one stored with the
+     * flag or a later store, 0 when a reopen racing this append clears the
+     * floor (py_timelog.h, F-467). Lifecycle/reopen still require external
      * serialization against concurrent writers. */
     if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {
         long long floor = atomic_load_explicit(&self->min_ts_floor,
@@ -2942,9 +2943,10 @@ tl_py_raise_closed_under_extend(PyTimelog* self, size_t committed)
  * commit, the one the stream took its error in (F-445); the count of the rows stored; the count the error's note
  * gives, none after a reopen since the first commit, which an error that takes the error's place takes (_renote,
  * b4-verify N-1); and the address of the error when only the stream held it as it raised it, so its own note can come
- * off it in place (F-425, _settle). Zero otherwise, as after a reopen since the first commit: the error stands, with
- * no note (F-298). Code that reaches the facade's frame could resize it: one of another size takes nothing and gives
- * zero. */
+ * off it in place (F-425, _settle). The open is zero otherwise, as after a reopen since the first commit: the error
+ * stands, with no note (F-298); the rows and the address still go in. When the stream raises the lifecycle error
+ * itself, it puts nothing. Code that reaches the facade's frame could resize it: one of another size takes nothing and
+ * gives zero. */
 #define TL_PY_STAKE_N 4
 
 static void tl_py_stake_put(PyObject* stake, uint64_t opens, size_t committed, size_t note, uintptr_t mine)
@@ -4047,7 +4049,8 @@ PyTimelog__set_min_ts_floor(PyTimelog* self, PyObject* value)
         return NULL;
     }
     /* Store the bound before the flag (release) so an append that acquires
-     * has_min_ts_floor==1 is guaranteed to observe the matching min_ts_floor. */
+     * has_min_ts_floor==1 observes this bound or a later store's (a reopen
+     * that clears the floor stores 0 first: py_timelog.h, F-467). */
     atomic_store_explicit(&self->min_ts_floor, v, memory_order_release);
     atomic_store_explicit(&self->has_min_ts_floor, 1, memory_order_release);
     Py_RETURN_NONE;

@@ -194,7 +194,10 @@ typedef struct {
      * core_lock as they publish the engine; nothing resets it. extend()'s
      * stream reads it at its first commit and compares it under core_lock at
      * each later commit, and once more after its last drain: a change means
-     * the rows it stored went with a closed log.
+     * the rows it stored went with a closed log. On an error it reads it
+     * before and after it releases the rows it did not store, and stakes the
+     * open whose reopen makes the error false (F-445, F-452), which the
+     * facade's _renote and _settle compare as the error leaves (F-423).
      */
     _Atomic(uint64_t) opens;
 
@@ -214,14 +217,18 @@ typedef struct {
      * min_ts floor guard (single source of truth for the facade's min_ts).
      * has_min_ts_floor == 0 -> no guard; otherwise append() rejects ts <
      * min_ts_floor with ValueError. Set/cleared by facade __init__/reopen
-     * through PyTimelog_init's _min_ts_floor (below), the SOLE authority: no
-     * store follows the open, where another thread's close() and reopen()
-     * could put it on the next engine (F-446). Read on the append
-     * hot path BEFORE core_lock, so both fields are atomic: the writer stores
-     * min_ts_floor then has_min_ts_floor (release); the append reader loads
-     * has_min_ts_floor (acquire) then min_ts_floor, so it never observes the
-     * flag set against a torn bound. Lifecycle/reopen races are outside the
-     * public serialization contract below.
+     * through PyTimelog_init's _min_ts_floor (below): the facade makes no
+     * store after the open, where another thread's close() and reopen()
+     * could put it on the next engine (F-446). The private
+     * _set_min_ts_floor() still stores it, with no lock and no open counted.
+     * Read on the append hot path BEFORE core_lock, so both fields are
+     * atomic: the writer stores min_ts_floor then has_min_ts_floor (release);
+     * a reader that loads has_min_ts_floor set (acquire), then min_ts_floor,
+     * sees the bound stored with that flag or a later store. A reopen that
+     * clears the floor stores 0 before the flag, so a write racing it can
+     * see the flag still set with a bound of 0 that no open set (F-467).
+     * Lifecycle/reopen races are outside the public serialization contract
+     * below.
      *
      * PyTimelog_init takes the facade's floor as _min_ts_floor and publishes
      * it in the core_lock hold that publishes the engine, so a write that
