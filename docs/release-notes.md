@@ -970,12 +970,12 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   log that holds it. One before the floor is read, from `mostly_ordered` or the first `len()`, has every row
   checked against the new floor (F-298, F-427, F-446).
 - An `extend()` whose log was closed and reopened as it took its stream's error, by a `sys.monitoring` callback, a
-  signal handler, another thread or a payload's `__del__` as the stream released the rows it had not stored, raised
-  that error with no note, or `TimelogBusyError` "All records were committed", on the reopened, empty log. Now it
-  raises the lifecycle rule's `TimelogError`, raised from that error, also before the first commit (F-423, F-445,
-  F-452). An error the stream took after a reopen, such as one by the input's
-  own `finally` clause as the error left it, stands, and so does an error raised by code that comes before the
-  stream, such as a sized input's check.
+  signal handler, another thread or a payload's `__del__` as the stream released the rows it had not stored (in the
+  raw `_timelog.Timelog.extend`, the row it refused too), raised that error with no note, or `TimelogBusyError` "All
+  records were committed", on the reopened, empty log. Now it raises the lifecycle rule's `TimelogError`, raised
+  from that error, also before the first commit (F-423, F-445, F-452, F-453). An error the stream took after a
+  reopen, such as one by the input's own `finally` clause as the error left it, stands, and so does an error raised
+  by code that comes before the stream, such as a sized input's check.
 - An error that a warning hook raises as `extend()` closes its input takes the call's note only when the log was not
   closed and reopened since the first commit (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or
