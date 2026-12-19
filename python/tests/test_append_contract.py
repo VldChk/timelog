@@ -269,10 +269,10 @@ class TestAppendMinTsGuard:
         tl.close()
 
     def test_subclass_cannot_shadow_internal_floor_setter(self):
-        # Timelog is subclassable. The facade must update/read the C floor
-        # directly rather than through overridable self._set_min_ts_floor or
-        # self._min_ts_floor methods; otherwise a subclass can accidentally
-        # disable the guard that append() now enforces in C.
+        # Timelog is subclassable. The facade sets the C floor in the native
+        # open only and reads it through _CTimelog, never through the
+        # overridable self._set_min_ts_floor or self._min_ts_floor methods;
+        # otherwise a subclass can disable the guard that append() enforces in C.
         class ShadowedFloor(timelog.Timelog):
             def _set_min_ts_floor(self, value):
                 self.shadowed_setter_seen = value

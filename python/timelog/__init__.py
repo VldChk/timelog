@@ -416,7 +416,6 @@ class Timelog(_CTimelog):
         super().__init__(**native)
         self._mostly_ordered_default = mostly_ordered_default
         self._extend_skipped = 0
-        _CTimelog._set_min_ts_floor(self, min_ts_val)
         self._options = saved
 
     def reopen(self, **changes: Unpack[TimelogOptions]) -> None:

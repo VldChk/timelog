@@ -5120,6 +5120,62 @@ def test_f445_a_reopen_as_extend_takes_an_error_before_its_first_commit_fails_th
     log.close()
 
 
+def test_f446_a_reopen_s_floor_never_lands_on_the_engine_of_a_later_reopen():
+    """F-446, Codex 114.3: reopen() published its engine with its min_ts floor, then stored that floor again, with no
+    lock and no open counted. Another thread's reopen(min_ts=100), held between the two as a preemption holds it, here
+    by a trace hook, while extend()'s input closed that engine and reopened the log with no floor: the late store put
+    floor 100 on the input's engine after extend()'s first commit, and extend() returned with 10 rows stored below
+    it. The open alone sets the floor now: the log keeps no floor, and every row is above any floor in force."""
+    import inspect
+
+    log = Timelog(maintenance="disabled")
+    src, first = inspect.getsourcelines(Timelog._open)
+    held_at = first + next(i for i, s in enumerate(src) if "self._mostly_ordered_default = mostly_ordered_default" in s)
+    published, go, b_out = threading.Event(), threading.Event(), []
+
+    def local(frame, event, arg):
+        if event == "line" and frame.f_lineno == held_at:   # B's engine and its floor 100 are published
+            published.set()
+            go.wait(60)
+        return local
+
+    def tracer(frame, event, arg):
+        return local if frame.f_code is Timelog._open.__code__ else None
+
+    def b():
+        sys.settrace(tracer)
+        try:
+            log.reopen(min_ts=100)
+            b_out.append("returned")
+        except Exception as e:   # noqa: BLE001 - asserted below
+            b_out.append(repr(e))
+        finally:
+            sys.settrace(None)
+
+    tb = threading.Thread(target=b)
+
+    def rows():
+        log.close()
+        tb.start()
+        assert published.wait(60), "B's reopen did not reach its hold"
+        log.close()                  # B's engine
+        log.reopen(min_ts=None)      # the input's engine: no floor
+        yield from ((1000 + i, None) for i in range(1024))   # the first commit
+        go.set()
+        tb.join(60)                  # B's reopen() ends on the input's engine
+        yield from ((i, None) for i in range(10))
+
+    try:
+        log.extend(rows())
+    finally:
+        go.set()
+        if tb.ident is not None:
+            tb.join(60)
+    floor = log.min_ts_floor
+    assert (b_out, floor, len(log)) == (["returned"], None, 1034)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 

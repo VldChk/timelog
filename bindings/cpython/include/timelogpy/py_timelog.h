@@ -213,8 +213,10 @@ typedef struct {
     /*
      * min_ts floor guard (single source of truth for the facade's min_ts).
      * has_min_ts_floor == 0 -> no guard; otherwise append() rejects ts <
-     * min_ts_floor with ValueError. Set/cleared via _set_min_ts_floor() at
-     * facade __init__/reopen, which is the SOLE authority. Read on the append
+     * min_ts_floor with ValueError. Set/cleared by facade __init__/reopen
+     * through PyTimelog_init's _min_ts_floor (below), the SOLE authority: no
+     * store follows the open, where another thread's close() and reopen()
+     * could put it on the next engine (F-446). Read on the append
      * hot path BEFORE core_lock, so both fields are atomic: the writer stores
      * min_ts_floor then has_min_ts_floor (release); the append reader loads
      * has_min_ts_floor (acquire) then min_ts_floor, so it never observes the
