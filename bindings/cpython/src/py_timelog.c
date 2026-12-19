@@ -3281,10 +3281,10 @@ error_stream:
      * error was taken in that open), or one that found another floor, which returns below before taken is used. */
     cur0 = atomic_load_explicit(&self->opens, memory_order_acquire);
     taken = opens != 0 ? opens : cur0;
+    Py_XDECREF(held);   /* before the rows it had not stored, as the parse released it before F-453 */
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
-    Py_XDECREF(held);
     free(records);
     free(objs);
     Py_DECREF(it);

@@ -5281,6 +5281,41 @@ def test_f453_a_reopen_in_the_release_of_the_row_the_raw_extend_refused_fails_th
     log.close()
 
 
+def test_f453_the_raw_extend_releases_the_refused_row_before_the_rows_it_had_not_stored():
+    """F-453, cx7-verify-code A: the raw extend()'s stream holds the row it refused until it has read the open, then
+    releases it before the rows of the chunk it had not stored, as it did at the parse before F-453. The refused row's
+    payload closes the log and a stored-not row's payload reopens it: the lifecycle rule's TimelogError, raised from
+    the ValueError, on the open, empty log with its floor. Released after those rows, the refused row's payload closed
+    the log last, and its ValueError stood on the closed log."""
+    log = Timelog(maintenance="disabled", min_ts=10)
+    events = []
+
+    class Reopen:
+        def __del__(self):
+            events.append("reopen")
+            if log.closed:
+                log.reopen()
+
+    class Close:
+        def __del__(self):
+            events.append("close")
+            if not log.closed:
+                log.close()
+
+    def rows():
+        yield (20, Reopen())   # a temporary pair: once the stream reads the next row, only it holds the payload
+        yield (5, Close())     # below the floor: refused
+
+    with pytest.raises(Exception) as ei:   # its class asserted below
+        _timelog.Timelog.extend(log, rows())
+    assert (events, type(ei.value), log.closed) == (["close", "reopen"], _timelog.TimelogError, False), str(ei.value)
+    assert re.match(_F298_REOPENED.format(0), str(ei.value)), str(ei.value)
+    cause = ei.value.__cause__
+    assert (type(cause), str(cause)) == (ValueError, "timestamp 5 is below min_ts boundary (10)")
+    assert (len(log), log.min_ts_floor) == (0, 10)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
