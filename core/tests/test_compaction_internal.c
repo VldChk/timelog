@@ -2374,7 +2374,7 @@ TEST_DECLARE(f103_old_snapshot_reads_its_shared_pages) {
 typedef struct {
     tl_timelog_t* tl;
     tl_atomic_u32* stop;
-    uint64_t reads;
+    tl_atomic_u64 reads;   /* f103_wait_for_readers polls it */
     uint64_t overlaps;
     uint64_t bad;
 } f103_reader_t;
@@ -2405,9 +2405,26 @@ static void* f103_reader(void* arg) {
         tl_snapshot_release(snap);
         r->bad += n < last;
         last = n;
-        r->reads++;
+        tl_atomic_fetch_add_u64(&r->reads, 1, TL_MO_RELAXED);
     }
     return NULL;
+}
+
+/* Wait until each reader k of n has completed more than past[k] reads; false if
+ * one has not after about 10,000 polls. Without a wait a new thread may first
+ * run after the caller has done its work and set stop, and then it reads
+ * nothing (F-394). The loads are relaxed: they order nothing, so they hide no
+ * race from TSan. */
+static bool f103_wait_for_readers(const f103_reader_t* readers, int n, const uint64_t* past) {
+    int ran = 0;
+    for (int i = 0; i < 10000 && ran < n; i++) {   /* liveness poll */
+        if (tl_atomic_load_relaxed_u64(&readers[ran].reads) > past[ran]) {
+            ran++;
+        } else {
+            tl_sleep_ms(1);
+        }
+    }
+    return ran == n;
 }
 
 /* F-103 (TSan, ASan): readers iterate their snapshots while compactions
@@ -2418,12 +2435,14 @@ TEST_DECLARE(f103_readers_share_pages_with_compactions) {
     TEST_ASSERT_NOT_NULL(tl);
     tl_atomic_u32 stop;
     tl_atomic_init_u32(&stop, 0);
-    f103_reader_t readers[2] = {{tl, &stop, 0, 0, 0}, {tl, &stop, 0, 0, 0}};
+    f103_reader_t readers[2] = {{.tl = tl, .stop = &stop}, {.tl = tl, .stop = &stop}};
     tl_thread_t threads[2];
     int started = 0;
     while (started < 2 && tl_thread_create(&threads[started], f103_reader, &readers[started]) == TL_OK) {
         started++;
     }
+    uint64_t past[2] = {0, 0};
+    bool ran = f103_wait_for_readers(readers, started, past);
     uint64_t shared = 0;   /* compactions that kept pages of the window */
     tl_status_t st = TL_OK;
     for (tl_ts_t ts = 0; ts < 60000 && st == TL_OK; ts++) {
@@ -2442,11 +2461,11 @@ TEST_DECLARE(f103_readers_share_pages_with_compactions) {
 
     TEST_ASSERT_EQ(2, started);
     TEST_ASSERT_STATUS(TL_OK, st);
-    TEST_ASSERT_MSG(readers[0].reads > 0 && readers[1].reads > 0, "trigger not reached: a reader read nothing");
+    TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);   /* first: a failed snapshot counts no read */
+    TEST_ASSERT_MSG(ran, "trigger not reached: a reader read nothing");
     TEST_ASSERT_MSG(shared > 100, "trigger not reached: the compactions shared no pages");
     TEST_ASSERT_MSG(readers[0].overlaps + readers[1].overlaps > 0,
                     "trigger not reached: no read spanned a compaction's publish");
-    TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);
 }
 
 /* The reader of f103_page_release_orders_reads_before_the_free. It signals
@@ -3414,7 +3433,7 @@ static void* f104_reader(void* arg) {
         tl_snapshot_release(snap);
         r->bad += n < last;
         last = n;
-        r->reads++;
+        tl_atomic_fetch_add_u64(&r->reads, 1, TL_MO_RELAXED);
     }
     return NULL;
 }
@@ -3427,7 +3446,9 @@ static void* f104_reader(void* arg) {
  * cut may rebase over a flush (f104_cut_rebases_over_a_flush). Then a final
  * request, and a liveness poll until L0 is empty or a step fails: a switch
  * that cut nothing fails every later compaction (H-14), and L0 keeps
- * growing. */
+ * growing. The readers run from before the load until that poll ends, so the
+ * switch happens while they run, and each must complete a read that began
+ * after the first wait for them. */
 TEST_DECLARE(f104_switch_beside_readers) {
     enum { HISTORY = 3000, DENSE = 100000 };
     tl_config_t cfg;
@@ -3451,12 +3472,17 @@ TEST_DECLARE(f104_switch_beside_readers) {
 
     tl_atomic_u32 stop;
     tl_atomic_init_u32(&stop, 0);
-    f103_reader_t readers[2] = {{tl, &stop, 0, 0, 0}, {tl, &stop, 0, 0, 0}};
+    f103_reader_t readers[2] = {{.tl = tl, .stop = &stop}, {.tl = tl, .stop = &stop}};
     tl_thread_t threads[2];
     int started = 0;
     while (history && started < 2 &&
            tl_thread_create(&threads[started], f104_reader, &readers[started]) == TL_OK) {
         started++;
+    }
+    uint64_t past[2] = {0, 0};
+    bool ran = f103_wait_for_readers(readers, started, past);
+    for (int i = 0; i < started; i++) {
+        past[i] = tl_atomic_load_relaxed_u64(&readers[i].reads) + 1;   /* the read under way may predate the load */
     }
     tl_ts_t t0 = (tl_ts_t)HISTORY * 1000000;
     for (tl_ts_t i = 0; history && i < DENSE && st == TL_OK; i++) {
@@ -3467,15 +3493,16 @@ TEST_DECLARE(f104_switch_beside_readers) {
         }
     }
     st = (st == TL_OK) ? tl_flush(tl) : st;
-    tl_atomic_store_release_u32(&stop, 1);
-    for (int i = 0; i < started; i++) {
-        tl_thread_join(&threads[i], NULL);
-    }
     s = f102_stats(tl);
     for (int i = 0; i < 10000 && st == TL_OK && s.segments_l0 > 0 && s.maint_failures == 0; i++) {
         st = tl_compact(tl);   /* liveness poll: the worker drains L0 or fails a step */
         tl_sleep_ms(1);
         s = f102_stats(tl);
+    }
+    bool beside = st == TL_OK && f103_wait_for_readers(readers, started, past);
+    tl_atomic_store_release_u32(&stop, 1);
+    for (int i = 0; i < started; i++) {
+        tl_thread_join(&threads[i], NULL);
     }
     st = (st == TL_OK) ? tl_maint_stop(tl) : st;
     s = f102_stats(tl);
@@ -3488,8 +3515,9 @@ TEST_DECLARE(f104_switch_beside_readers) {
     TEST_ASSERT_MSG(history, "trigger not reached: the history did not compact into L1");
     TEST_ASSERT_EQ(2, started);
     TEST_ASSERT_STATUS(TL_OK, st);
-    TEST_ASSERT_MSG(readers[0].reads > 0 && readers[1].reads > 0, "trigger not reached: a reader read nothing");
-    TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);
+    TEST_ASSERT_EQ_U64(0, readers[0].bad + readers[1].bad);   /* first: a failed snapshot counts no read */
+    TEST_ASSERT_MSG(ran, "trigger not reached: a reader read nothing");
+    TEST_ASSERT_MSG(beside, "trigger not reached: a reader read nothing after the load began");
     TEST_ASSERT_EQ_U64(0, s.maint_failures);
     TEST_ASSERT_EQ_U64(0, s.segments_l0);
     TEST_ASSERT_MSG(dense_width > 0 && dense_width < 1000000,

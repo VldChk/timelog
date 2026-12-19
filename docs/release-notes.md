@@ -284,13 +284,14 @@ since every capture held that lock already. No call, status or result changes, s
 
 Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 6536d63b on the other
 platforms on 19 Dec 2026, for pull request #26: run 50518008133 of `tests-pr.yml` and the runs beside it. Later
-commits change only the documentation.
+commits change only the documentation and the reader threads' start and stop in two core tests (F-394, below).
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
-  benchmark methodology jobs passed. One core test fails now and then on these runners, as it did on 3.13 and
-  3.15 in earlier runs (F-394): `f104_switch_beside_readers` needs each of its two reader threads to start a scan
-  before the writer sets its stop flag, and Windows can start them late. No outcome of the library failed.
+  benchmark methodology jobs passed. One core test failed now and then on these runners, on 3.12, 3.13 and
+  3.15 (F-394): `f104_switch_beside_readers` did not wait for its two reader threads, and Windows could start them
+  after the writer had set its stop flag. It now waits for a scan by each before it writes, and stops them
+  after the switch. No outcome of the library failed.
 - These builds compile the mutex owner check as a relaxed atomic (F-035) and `TL_ASSERT`'s string under `/WX`
   (F-040). MSVC Release builds compile without a C4702 pragma (F-112) and an `<intrin.h>` include (F-117).
 - On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at 4,294,967,295 ms waits 49.7 days, not forever (F-036).
