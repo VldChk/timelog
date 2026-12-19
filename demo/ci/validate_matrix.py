@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local validation matrix: build and run every timelog suite on every interpreter and sanitizer.
+"""Local validation matrix: build and run timelog's suites and checks in legs, a tier's set or those --legs names.
 
     python3 demo/ci/validate_matrix.py --root DIR [--tier quick|full|rigor] [--legs a,b] [--jobs N] [--parallel N]
                                        [--fuzz-seconds S] [--perf-base TREE_OR_REF|A..B] [--perf-reps N]
