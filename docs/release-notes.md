@@ -61,7 +61,8 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   that skips the rows 1.4.0 had committed before it retries; send the corrected input whole, unless the error carries
   an `extend()` note: an error from the objects container of `extend(timestamps, objects)`, a warning raised as an
   error or a `MemoryError` can come after chunks are stored, and the note counts them; send only the rows after that
-  count. An iterator still commits chunk by chunk, and the exception's note counts what stands. `extend()` takes its
+  count, when the log was not closed since the call's first commit. An iterator still commits chunk by chunk, and
+  the exception's note counts what stands. `extend()` takes its
   inputs positionally only. A list is held for the call, up to about 96 bytes a row, 120 on 3.14t
   (`docs/python-api.md`): for a load near the memory limit, pass `iter(rows)`.
 - `extend()` under `busy_policy="raise"` stores its whole input, then raises `TimelogBusyError` once if any chunk met
@@ -71,7 +72,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   input is checked whole, then stored chunk by chunk: an error after the check, from the objects container of
   `extend(timestamps, objects)`, a warning raised as an error or a `MemoryError`, leaves the chunks stored before it,
   counted in the note. To do: retry only the rows after the note's count, when the log was not closed since the
-  call, or pass a typed buffer to `bulk_append()`, one all-or-nothing engine batch.
+  call's first commit, or pass a typed buffer to `bulk_append()`, one all-or-nothing engine batch.
 - `extend(timestamps, "ab")` raises `TypeError`. To do: pass a list or tuple of payloads.
 - Configuration has new bounds (`ValueError`). `memtable_max_bytes` and `ooo_budget_bytes` are 0 or at least 256,
   `sealed_max_runs` is at most 65,536, and the adaptive `min_window` is at most `max_window`. To do: raise or lower the
@@ -115,7 +116,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   filter raises it, such as `-W error`, `append()`, `log[ts] = obj` and `bulk_append()` store nothing, a delete
   deletes nothing, and `extend()` keeps the chunks before that row, counted in the note. The warning is spent either
   way, so a write made again is stored and a delete made again is applied: for `extend()`, send only the rows after
-  the note's count. To do: pass `time_unit`.
+  the note's count, when the log was not closed since the call's first commit. To do: pass `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
   defaults, create a new `Timelog()`; after two opens that overlap, which breaks the lifecycle rule, pass them all.
 - `close()` and `stop_maintenance()` no longer flush the sealed memtables first. After `stop_maintenance()` they stay
@@ -148,7 +149,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   That other write is stored; this one stored nothing but the rows an `extend()` note names, and
   `except* TimelogBusyError` no longer takes it. To do: around such a write, catch `TimelogBusyError` first, which
   means the write stands, then `TimelogError`, and resume after the note's N when the log was not closed since the
-  call; never retry the other write.
+  call's first commit; never retry the other write.
 - `extend()` never changes an error other code can hold, such as a failed `Future`'s,
   but for the note it put on a stop while only it held it, which comes off in place
   after a reopen, even when code took the stop since, unless the input's close raises:
