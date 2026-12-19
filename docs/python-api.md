@@ -52,7 +52,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included. `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
   or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
-  closed log; the reopened log holds none of them. Any other error that stops it after such a reopen, before its
+  closed log; the reopened log holds none of them. That error carries no note: one with
+  an `extend()` note is another `extend()`'s that code the call ran let out, and the
+  note is this call's. Any other error that stops it after such a reopen, before its
   next commit, such as one of its input, comes with no note, as the open log holds none of its rows; so does the
   plain `TimelogError` "Timelog is closed" when the log was closed once more before that commit, which finds it
   closed. A close with no reopen after its first commit and before its last, by its input or by another thread,
