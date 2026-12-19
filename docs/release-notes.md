@@ -970,8 +970,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   signal handler or another thread, raised that error with no note, or `TimelogBusyError` "All records were
   committed", on the reopened, empty log. Now it raises the lifecycle rule's `TimelogError`, raised from that error,
   also before the first commit (F-423, F-445). An error the stream took after a reopen, such as one by the input's
-  own `finally` clause as the error left it, stands, and so does the error of a sized input's check, which comes
-  before the stream.
+  own `finally` clause as the error left it, stands, and so does an error raised by code that comes before the
+  stream, such as a sized input's check.
 - An error that a warning hook raises as `extend()` closes its input takes the call's note only when the log was not
   closed and reopened since the first commit (F-423).
 - An `extend()` whose input closed the log, so its stream raised "Timelog is closed", and whose warning hook or

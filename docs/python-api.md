@@ -78,8 +78,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   change for a call that returns. A change after the last check, such as a signal handler's as the error leaves
   `extend()`, is not seen. Nor is a reopen before the stream takes the error, by the input's own
   code, such as a `finally` clause, or by another thread, as the error leaves the input: the error
-  stands, with no note after a first commit. The error of a sized input's check, which `extend()`
-  runs whole before the stream, stands too, even one that names the floor the call read. An
+  stands, with no note after a first commit. An error raised by code that `extend()` runs before the
+  stream, such as `mostly_ordered`'s `__bool__`, a `len()` or a sized input's check, which `extend()` runs
+  whole before the stream, stands too, even "Timelog is closed" or one that names the floor the call read. An
   `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
   row, and that error stands, unless a reopen, such as another thread's or a callback's, lands before the
   binding reads the log: the call then goes on into the reopened log. A reopen with another `min_ts` before
