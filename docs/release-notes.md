@@ -117,7 +117,7 @@ runs in the test suite (`python/tests/test_docs_examples.py`), so its steps do w
   way, so a write made again is stored and a delete made again is applied: for `extend()`, send only the rows after
   the note's count. To do: pass `time_unit`.
 - `reopen()` and `configure()` keep every option you do not pass; 1.4.0 reset them to the defaults. To do: for the
-  defaults, create a new `Timelog()`.
+  defaults, create a new `Timelog()`; after two opens that overlap, which breaks the lifecycle rule, pass them all.
 - `close()` and `stop_maintenance()` no longer flush the sealed memtables first. After `stop_maintenance()` they stay
   readable; `close()` drops them with the log. To do: call
   `flush()` before `stop_maintenance()` if your next step needs them in segments, for `views()` say.
@@ -953,7 +953,9 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   `adaptive_target_records` changes only its key of the stored dict. 1.4.0 reset
   everything but `min_ts` and `mostly_ordered_default` to the defaults:
   `time_unit` `"ms"`, a background worker, `busy_policy` `"raise"`. For the
-  defaults, create a new `Timelog()`.
+  defaults, create a new `Timelog()`. After two opens that overlap, which
+  breaks the lifecycle rule, the options kept can be either call's: pass them
+  all (F-460).
 - `reopen()` releases the payloads a closed log kept before it opens the new engine. A `with log:` body that raised
   under an open reader leaves such a log. A kept payload whose `__del__` called `close()` closed the new engine
   inside `reopen()`, which returned normally with the log closed; one that appended wrote into the new log. Now

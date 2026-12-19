@@ -431,6 +431,8 @@ class Timelog(_CTimelog):
         signal handler's exception, such as the KeyboardInterrupt of a
         Ctrl-C, that Python raises after the open leaves the log open on
         the new engine with old, new or mixed options; close() it and reopen.
+        Two opens that overlap, which breaks the lifecycle rule, can leave
+        the options of either call: pass them all to the next reopen().
         """
         if not self.closed:
             raise TimelogError("Timelog must be closed to reopen")
