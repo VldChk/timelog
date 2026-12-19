@@ -119,7 +119,9 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   `flush`, `compact` and `maint_step` do not raise it. `compact` only records the request: on an open log it raises
   nothing of its own, only what a signal handler raises during the call.
 - `extend()` never changes an error that other code can hold, such as the exception a failed
-  `concurrent.futures.Future` raises to every caller of `result()`. When the call must add its note or drop another
+  `concurrent.futures.Future` raises to every caller of `result()`, but for the note it put on a
+  stop while only it held it, which comes off in place after a reopen, even when code took the
+  stop since (`docs/python-api.md`, Threads). When the call must add its note or drop another
   call's, it raises a copy of the same type that only it holds. The copy keeps the error's other notes, adds the
   call's own, and has the original as its `__cause__`. Making it runs the type's copy code once more, as
   `copy.copy()` runs it: `__copy__`, a `copyreg` reducer, or `__reduce_ex__` and whatever it calls, such as
@@ -155,12 +157,14 @@ the first four. `TL_OK` and `TL_EOF` raise nothing.
   or the copy, has the input's error as its `__context__`. An `Exception` raised there, such as a signal handler's
   `TimeoutError`, means no copy: it is the `__context__` of the `TimelogError` that comes. The copy and that
   `TimelogError` also have a `__cause__`, so a traceback or `logging.exception` prints the cause and not this
-  `__context__`: read the attribute. When the copy also closed and reopened the log, the note would count rows that
-  went with the closed log: such a stop comes with no note, and any other error that comes gives way to the
-  lifecycle rule's `TimelogError`, raised from it (`docs/python-api.md`, Threads).
+  `__context__`: read the attribute. When the copy of the C stream's error also closed and reopened the log, the
+  note would count rows that went with the closed log: such a stop comes with no note, and any other error that
+  comes gives way to the lifecycle rule's `TimelogError`, raised from it. An error the input's close raises, or its
+  copy, comes with no note instead (`docs/python-api.md`, Threads).
 - Rows skipped under the deprecated `extend(..., insert_on_error=True)` are not in N, so such a call cannot be resumed
-  after N: convert the timestamps before the call. When their `RuntimeWarning` is an error and replaces another error
-  of the call, it carries that error's note.
+  after N: convert the timestamps before the call. When their `RuntimeWarning` is an error
+  and replaces another error of the call, it carries that error's note, but none when the
+  log was closed and reopened since the first commit (`docs/python-api.md`, Threads).
 - Memory exhaustion, the binding: it raises `MemoryError` itself from a call that stored rows only with their note,
   unless the note cannot be built or taken, as below. A write that met backpressure under `busy_policy="raise"` is
   stored, so when its `TimelogBusyError` cannot be built, the write returns normally and `busy_events` counts it. The
