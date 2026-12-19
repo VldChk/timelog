@@ -391,6 +391,60 @@ def test_f136_a_chunk_the_engine_refuses_raises_and_keeps_the_chunks_before_it(c
     assert out["first"] == 1024 and out["rest"] == 1976 and out["after"] == 0, f"refcounts left their baseline {out}"
 
 
+_ROLLBACK_REOPEN = dedent(
+    """
+    import json
+    from timelog import Timelog, _timelog
+
+    out = {}
+    for shape in ("facade", "raw"):
+        for act in ("reopen", "close"):
+            log = Timelog(maintenance="disabled")
+            armed = [act]
+
+            class Payload:
+                def __del__(self):
+                    if armed:                       # the first payload the rollback releases
+                        log.close()
+                        if armed.pop() == "reopen":
+                            log.reopen()
+
+            rows = ((ts, Payload()) for ts in range(1100))   # the seam refuses the first chunk, 1,024 rows
+            try:
+                (_timelog.Timelog.extend if shape == "raw" else Timelog.extend)(log, rows)
+                got = "returned"
+            except Exception as e:
+                got = [type(e).__name__, str(e), getattr(e, "__notes__", None), type(e.__cause__).__name__]
+            out[shape + "-" + act] = {"got": got, "armed": armed, "closed": log.closed,
+                                      "rows": None if log.closed else len(log)}
+            if not log.closed:
+                log.close()
+    print(json.dumps(out))
+    """
+)
+
+
+def test_f450_a_reopen_in_the_rollback_of_a_refused_first_commit_fails_the_extend(compat_package_root):
+    """F-450 (cx-verify CXV-1): the engine refuses an extend() stream's first commit, as an engine out of memory does
+    (the seam TL_PY_TEST_BATCH_FAIL_CHUNK=1), and the rollback releases the chunk's payloads, the first of whose
+    __del__ closes and reopens the log. The stream read the open it took its MemoryError in after that release, so
+    the error stood on the reopened, empty log, through the facade and the raw extend(). It takes the open the
+    refused commit found now, read under core_lock before the rollback: the lifecycle rule's TimelogError, 0
+    records, raised from the MemoryError. A close alone keeps the MemoryError, the log closed."""
+    _require_hooks()
+    out = _run_child(_ROLLBACK_REOPEN, compat_package_root, {"TL_PY_TEST_BATCH_FAIL_CHUNK": "1"})
+    for case, o in out.items():
+        assert o["armed"] == [] and o["got"] != "returned", f"trigger not reached: {case} {o}"
+        name, msg, notes, cause = o["got"]
+        if case.endswith("close"):
+            assert (name, notes, o["closed"]) == ("MemoryError", None, True), f"{case}: {o}"
+            continue
+        assert msg.startswith("extend(): the log was closed and reopened during this call"), f"{case}: {o}"
+        assert " the 0 record(s) this call stored went with the closed log" in msg, f"{case}: {o}"
+        assert (name, notes, cause, o["closed"], o["rows"]) == ("TimelogError", None, "MemoryError", False, 0), (
+            f"{case}: {o}")
+
+
 _BACKPRESSURE = dedent(
     """
     import gc, json, os, threading, time

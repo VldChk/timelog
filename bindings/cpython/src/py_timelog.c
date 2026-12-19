@@ -3270,7 +3270,9 @@ error_lock:   /* F-424, F-434: a commit found the log closed; shut is that open,
     Py_END_ALLOW_THREADS
 #endif
 error_stream:
-    taken = atomic_load_explicit(&self->opens, memory_order_acquire);
+    /* F-450: with no row stored, opens is set only by a first commit the engine refused, under core_lock, before its
+     * rollback released the chunk and so ran the payloads' code: the error was taken in that open. */
+    taken = opens != 0 ? opens : atomic_load_explicit(&self->opens, memory_order_acquire);
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
