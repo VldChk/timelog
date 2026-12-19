@@ -340,6 +340,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - **Code that replaces timelog's or CPython's classes or methods.** What a write raises then is not promised. A
   `TimelogBusyError.__init__` that raises makes a busy write return with no error, and a base class behind `Timelog`
   that derives from the private `timelog._timelog.Timelog` runs in place of the engine's writes: read the log back.
+  Its `__init__` must pass every keyword on, the private `_min_ts_floor` included: one it drops leaves the log with
+  the floor it had, none on a first open and the old one on a reopen, so writes below `min_ts` are stored.
 - An error class whose copy shares its `__dict__`, as a `__setstate__` that sets `self.__dict__ = state` does, gets
   `extend()`'s note on the error other code holds. Use `self.__dict__.update(state)`.
 - Code that forges or hides a note on purpose is outside the promises, and a note of yours that holds `extend()`'s

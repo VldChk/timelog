@@ -230,7 +230,8 @@ typedef struct {
      * open without it does NOT reset these: fresh tp_alloc memory is already
      * zeroed (no guard), and resetting would briefly expose a no-guard window
      * if an append raced a reopen. A class between the facade and the binding
-     * that drops the keyword makes the facade's open such a raw one.
+     * that drops the keyword makes the facade's open such a raw one: the log
+     * keeps the floor it had, none on a first open (F-458).
      */
     _Atomic(int) has_min_ts_floor;
     _Atomic(long long) min_ts_floor;
