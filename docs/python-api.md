@@ -52,7 +52,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   (`close()`, `reopen()`, `configure()`) are serialized against every other use of the instance, readers
   included. `append()`, `log[ts] = obj` and `bulk_append()` do not check this rule: when code they run, such as a
   hook of the time-unit warning, or another thread closes and reopens the log during the call, the row goes into
-  the log open when it is stored, checked against the `min_ts` floor the call read before, not one the reopen set.
+  the log open when it is stored, checked against the `min_ts` floor the call read: a reopen after that read, such
+  as the warning hook's, does not change it; one before it, such as from a timestamp's `__index__` or
+  `mostly_ordered`'s `__bool__`, has the row checked against the new floor.
   `extend()` checks this rule as it stores: when its log was closed and reopened after its first commit,
   or closed after its last, it raises `TimelogError` that names the rule and the count of rows that went with the
   closed log; the reopened log holds none of them. That error carries no note: one with
