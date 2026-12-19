@@ -9,6 +9,7 @@ import importlib.util
 import io
 import itertools
 import json
+import linecache
 import math
 import os
 import re
@@ -2119,6 +2120,38 @@ class DurabilityHarnessTests(unittest.TestCase):
             self.assertEqual(dur.batch(a, set()), 0, said.getvalue())
         self.assertIn("durability: 20 programs passed, 0 failed", said.getvalue())
         self.assertEqual(re.findall(r"^reach: (.*)$", said.getvalue(), re.MULTILINE), ["k 20"], said.getvalue())
+
+    def test_f454_a_worker_ends_only_its_own_programs(self) -> None:
+        # Codex 116.9: a worker of batch() put done[-1] (or failed[-1]) in its list of ended programs, the last seed
+        # any worker had appended, so a program that printed DONE could read as the one its child was running when it
+        # died: a false crash line. Here each worker waits before it appends to that list until the other has come
+        # that far too; two children each print one program DONE and one FAILED, and exit 1.
+        dur, both = _durability(), threading.Barrier(2, timeout=60)
+
+        def local(frame: types.FrameType, event: str, arg: object) -> object:
+            text = linecache.getline(frame.f_code.co_filename, frame.f_lineno).lstrip()
+            if event == "line" and text.startswith("ended.append("):
+                both.wait()
+            return local
+
+        def tracer(frame: types.FrameType, event: str, arg: object) -> object:
+            return local if frame.f_code.co_name == "go" and frame.f_code.co_filename == dur.__file__ else None
+
+        def child(cmd: list, **kw) -> subprocess.CompletedProcess:
+            a, b = cmd[5:]
+            out = f"START {a}\nDONE {a} {{}}\nSTART {b}\nFAILED durability:{b}:ooo:x#1 - boom\nreplay: x\n"
+            return subprocess.CompletedProcess(cmd, 1, out.encode())
+
+        a, said = argparse.Namespace(first=1, count=4, jobs=2, stop=False, floors=False, timeout=5), io.StringIO()
+        threading.settrace(tracer)
+        try:
+            with mock.patch.object(dur.subprocess, "run", child), contextlib.redirect_stdout(said):
+                rc = dur.batch(a, {"subinterp"})
+        finally:
+            threading.settrace(None)
+        self.assertEqual(rc, 1, said.getvalue())
+        self.assertNotIn(":crash - ", said.getvalue())
+        self.assertIn("durability: 2 programs passed, 2 failed", said.getvalue())
 
     @unittest.skipUnless(BUILT, "runs a soak program: needs the built package")
     def test_f426_the_soak_fails_a_close_that_keeps_its_shared_payload(self) -> None:
