@@ -2708,7 +2708,8 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
 
     /* min_ts floor guard (single source of truth; matches facade _check_min_ts).
      * Atomic acquire-load with flag-before-value ordering, paired with the
-     * release stores in _set_min_ts_floor, so append never observes the flag set
+     * release stores in PyTimelog_init's publish (and _set_min_ts_floor, which
+     * the facade no longer calls), so append never observes the flag set
      * against a torn bound. Lifecycle/reopen still require external
      * serialization against concurrent writers. */
     if (atomic_load_explicit(&self->has_min_ts_floor, memory_order_acquire)) {

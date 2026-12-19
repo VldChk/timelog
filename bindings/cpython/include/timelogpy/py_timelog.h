@@ -216,7 +216,8 @@ typedef struct {
      * min_ts_floor with ValueError. Set/cleared by facade __init__/reopen
      * through PyTimelog_init's _min_ts_floor (below), the SOLE authority: no
      * store follows the open, where another thread's close() and reopen()
-     * could put it on the next engine (F-446). Read on the append
+     * could put it on the next engine (F-446), so a class between the facade
+     * and the binding must pass the keyword on. Read on the append
      * hot path BEFORE core_lock, so both fields are atomic: the writer stores
      * min_ts_floor then has_min_ts_floor (release); the append reader loads
      * has_min_ts_floor (acquire) then min_ts_floor, so it never observes the
@@ -225,8 +226,8 @@ typedef struct {
      *
      * PyTimelog_init takes the facade's floor as _min_ts_floor and publishes
      * it in the core_lock hold that publishes the engine, so a write that
-     * finds the new engine finds its floor (F-298: extend() promises to
-     * refuse a reopen with another min_ts before its first commit). A raw
+     * finds the new engine finds its floor (F-298: extend() refuses a reopen
+     * with another min_ts that its check or first commit sees). A raw
      * open without it does NOT reset these: fresh tp_alloc memory is already
      * zeroed (no guard), and resetting would briefly expose a no-guard window
      * if an append raced a reopen.

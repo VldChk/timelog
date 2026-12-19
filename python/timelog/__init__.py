@@ -176,7 +176,7 @@ _LENGTH = ("extend(): the input's len() is {} but it yields {} row(s); a sized i
 def _floor_kept(log: Any, floor: int | None) -> Iterator[tuple[int, object]]:
     """The first row the C stream reads of a checked input, after it read its own floor, compares the floor the check
     used: a reopen() with another min_ts during the check, by the objects' __iter__ when the zip is made, or by another
-    thread before the stream starts stores nothing. From there on the C stream's own compares hold (F-298)."""
+    thread before the stream starts stores nothing when this compare sees it; the C stream's compares follow (F-298)."""
     if _CTimelog._min_ts_floor(log) != floor:
         raise TimelogError(_REOPENED)
     yield from ()
@@ -652,7 +652,7 @@ class Timelog(_CTimelog):
                                                                getattr(objects, "__len__", None) is not None)
         n = len(rows) if sized else 0   # the check must read as many rows as len() says (F-007)
         done: list[int] = []   # the check's loop ended, with its skips: on 3.12 list() can end early (F-297)
-        floor = _CTimelog._min_ts_floor(self)   # a reopen() with another floor during the check stores nothing (F-298)
+        floor = _CTimelog._min_ts_floor(self)   # a reopen() with another floor that a check sees stores nothing (F-298)
         if objects is not None:
             if isinstance(objects, (str, bytes, bytearray)):
                 raise TypeError("extend() objects must be a sequence of "

@@ -1027,11 +1027,13 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   process.
 - Free-threaded 3.14t: `close()` called just as another thread closes the last
   reader no longer frees the engine while that reader still reads it.
-- A second `reopen()` (or `__init__`) while one is running, from another
-  thread or from an argument's `__index__` / `__float__` that the binding
-  converts, raises `TimelogError("Timelog initialization already in
-  progress")`; 1.4.0 opened a second engine over the first and leaked it with
-  its maintenance thread, and on 3.14t could crash a call racing the reopen.
+- A second `reopen()` (or `__init__`) while the binding opens the engine for
+  one, from another thread or from an argument's `__index__` / `__float__`
+  that the binding converts, raises `TimelogError("Timelog initialization
+  already in progress")`; 1.4.0 opened a second engine over the first and
+  leaked it with its maintenance thread, and on 3.14t could crash a call
+  racing the reopen. That guard covers only the binding's open, which
+  publishes the engine with its `min_ts` floor.
   `min_ts` is converted by the facade first: a `reopen()` from its `__index__`
   opens the log, and the outer call raises `TypeError: Timelog already
   initialized`. Nothing leaks either way.
