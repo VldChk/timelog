@@ -5228,6 +5228,49 @@ def test_f452_a_reopen_in_the_release_after_the_first_commit_fails_the_extend(er
     log.close()
 
 
+@pytest.mark.parametrize("act", ["reopen", "close"])
+@pytest.mark.parametrize("lead", [0, 1024], ids=["before_the_first_commit", "after_it"])
+def test_f453_a_reopen_in_the_release_of_the_row_the_raw_extend_refused_fails_the_extend(lead, act):
+    """F-453, Codex 116.6: the raw extend()'s stream refused a row below the min_ts floor, a temporary pair only it
+    held, and released that row before it read the open it took the ValueError in: the payload's __del__ there, which
+    closed the log and reopened it with no floor, left that ValueError, naming a floor the log no longer has, on the
+    reopened, empty log. The stream holds the row until it has read the open now: the lifecycle rule's TimelogError,
+    raised from the ValueError, with the count of the rows the closed log took. A close alone keeps the ValueError. The
+    facade's extend() checks the floor in Python first and never hands the stream such a row."""
+    log = Timelog(maintenance="disabled", min_ts=10)
+    armed, events = [], []
+
+    class Payload:
+        def __del__(self):
+            if armed:
+                armed.clear()
+                events.append("released")
+                log.close()
+                if act == "reopen":
+                    log.reopen(min_ts=None)
+
+    def rows():
+        yield from ((100 + i, None) for i in range(lead))
+        armed.append(1)
+        yield (5, Payload())   # below the floor, a temporary pair: only the stream holds it
+
+    with pytest.raises(Exception) as ei:   # its class asserted below
+        _timelog.Timelog.extend(log, rows())
+    assert (armed, events) == ([], ["released"]), "the release did not run the change"
+    text = "timestamp 5 is below min_ts boundary (10)"
+    if act == "close":
+        assert (type(ei.value), str(ei.value), getattr(ei.value, "__notes__", None), log.closed) == (
+            ValueError, text, [_NOTE.format(lead)] if lead else None, True)
+        return
+    assert type(ei.value) is _timelog.TimelogError, f"{type(ei.value).__name__}: {ei.value}"
+    assert re.match(_F298_REOPENED.format(lead), str(ei.value)), str(ei.value)
+    assert not getattr(ei.value, "__notes__", None)
+    cause = ei.value.__cause__
+    assert (type(cause), str(cause), getattr(cause, "__notes__", None)) == (ValueError, text, None)
+    assert (log.closed, len(log), log.min_ts_floor) == (False, 0, None)
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 

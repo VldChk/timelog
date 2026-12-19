@@ -3144,6 +3144,7 @@ error_seq:
     uint64_t shut = 0;      /* F-424, F-434: the open a commit found closed, read under core_lock */
     uint64_t taken = 0;     /* F-445: the open the stream took its error in, read before the release runs code */
     uint64_t cur0 = 0;      /* F-452: the log's open as error_stream starts, before the release runs code */
+    PyObject* held = NULL;  /* F-453: the row the parse refused, released with the rest */
     /* F-298: the facade's check reads it at the first row too. The rows are checked against it: a reopen with
      * another floor meets the next commit's check, which names the rule, not a row's ValueError. */
     long long floor0 = tl_py_floor_now(self);
@@ -3162,11 +3163,12 @@ error_seq:
         long long ts_ll;
         PyObject* obj;
         int prc = tl_py_parse_pair(self, item, floor0, &ts_ll, &obj);  /* obj: new reference */
-        Py_DECREF(item);
         if (prc < 0) {
+            held = item;   /* F-453: its release runs its objects' code, so it waits for error_stream's read */
             reopened = prc == -2;   /* F-298: then error_stream raises its own error */
             goto error_stream;
         }
+        Py_DECREF(item);
 
         objs[n] = obj;
         records[n].ts = (tl_ts_t)ts_ll;
@@ -3280,6 +3282,7 @@ error_stream:
     for (size_t i = 0; i < n; i++) {
         Py_DECREF(objs[i]);
     }
+    Py_XDECREF(held);
     free(records);
     free(objs);
     Py_DECREF(it);
