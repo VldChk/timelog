@@ -616,7 +616,7 @@ class Timelog(_CTimelog):
         """
         if self.closed:   # before a row is checked, skipped or counted
             _CTimelog.min_ts(self)   # raises the binding's own error: in a fork() child, the fork rule (F-030)
-            raise TimelogError("Timelog is closed")
+            # It returns only when a reopen since the read above left the log open: the call goes on (F-444).
         if mostly_ordered is None:
             mostly_ordered = self._mostly_ordered_default
         # An error of code this call ran goes through _renote, as the C stream's does: another write's busy error comes

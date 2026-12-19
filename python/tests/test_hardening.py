@@ -5023,6 +5023,48 @@ def test_f424_a_log_closed_before_extend_keeps_the_facade_s_timelog_is_closed():
     assert (str(ei.value), ei.value.__cause__, read, ran, log.closed) == ("Timelog is closed", None, [], [], True)
 
 
+def test_f444_a_reopen_between_extend_s_closed_check_and_the_binding_s_read_stores_the_rows():
+    """F-444, Codex 113.3: extend()'s entry check read the log closed, called the binding's min_ts() for its error,
+    and raised "Timelog is closed" when that read returned, that is, found the log open. A line callback, as a
+    debugger's, that closed the log at the check and reopened it before the read had extend() raise "Timelog is
+    closed" on the open log, where a reopen one step later stores the rows. Now the call goes on and stores them; a
+    log that stays closed keeps the binding's error (test_f424_a_log_closed_before_extend_keeps_the_facade_s_...)."""
+    import inspect
+
+    mon = sys.monitoring
+    tool = next((t for t in (3, 4, 2, 0, 5) if mon.get_tool(t) is None), None)
+    if tool is None:
+        pytest.skip("every sys.monitoring tool id is taken")
+    log = Timelog(maintenance="disabled")
+    code = Timelog.extend.__code__
+    src, first = inspect.getsourcelines(Timelog.extend)
+    check = first + next(i for i, s in enumerate(src) if "if self.closed:" in s)
+    assert "_CTimelog.min_ts(self)" in src[check + 1 - first], "the read no longer follows the check"
+    seen, me = [], threading.get_ident()
+
+    def line(c, lineno):   # the event is the process's: this thread, this code
+        if c is code and threading.get_ident() == me:
+            if lineno == check and not seen:
+                log.close()
+                seen.append("closed at the check")
+            elif lineno == check + 1 and seen == ["closed at the check"]:
+                log.reopen()
+                seen.append("reopened before the read")
+
+    mon.use_tool_id(tool, "test_hardening")
+    mon.register_callback(tool, mon.events.LINE, line)
+    mon.set_local_events(tool, code, mon.events.LINE)
+    try:
+        log.extend((i, None) for i in range(3))
+    finally:
+        mon.set_local_events(tool, code, 0)
+        mon.register_callback(tool, mon.events.LINE, None)
+        mon.free_tool_id(tool)
+    assert seen == ["closed at the check", "reopened before the read"], seen
+    assert (log.closed, [t for t, _ in log]) == (False, [0, 1, 2])
+    log.close()
+
+
 class _SaysLen:
     """A sized container whose len() says `says` while its iteration yields `items`."""
 
