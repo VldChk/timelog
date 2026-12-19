@@ -25,16 +25,19 @@ segments. A count still visits each segment of its range that a pending delete
 covers, once a compaction has written L1 after the delete. A full collection
 with 1M dicts in a log now costs about what it costs with a list. A single
 `append()` is 8 to 11 % slower with another log in the process. While a log's payload table grows
-into memory the process has not used, it is 9 to 17 % faster, since that table takes
+into memory the process has not used, it takes 9 to 17 % less time, since that table takes
 fewer page faults. On a log at a steady size an append runs about 80 more
 instructions in the extension than in 1.4.0. Other calls are slower than in
 1.4.0. `delete_before()` is 11 to 18 %
 slower, `len()` and `stats()` 5 to 11 %, and `next_ts()` up to 4 %. A count over
-sealed memruns that hold out-of-order runs is 5 to 20 % slower, where 1.4.0 counted
-wrong. The maintenance of a dense stream after a sparse history is 5 to 8 % slower.
-On a free-threaded build a `next_batch()` of one to eight rows is 14 to 18 % slower:
-its list grows from one slot, F-295's fix for a crash in CPython. Per row, a batch of
-4,096 costs what it did in 1.4.0.
+sealed memruns that hold out-of-order runs is 5 to 11 % slower on this release's code
+(`benchmarks/ab.py`'s `count_sealed_ooo`, a noisy row; up to 20 % on the November tree),
+where 1.4.0 could count deleted rows. The maintenance of a dense stream after a sparse
+history is 5 to 8 % slower (`backfill_dense`).
+On a free-threaded build `next_batch(1)` takes about 18 % more time than in 1.4.0 and
+`next_batch(8)` about 14 % more (3.14.3t; other small sizes were not timed): its list
+starts with one item and grows, F-295's fix for a crash in CPython. Per row, a scan in
+batches of 4,096 costs about what it did in 1.4.0.
 Each snapshot now costs two more atomic operations, one at its acquire and one at its release (F-347): not timed here.
 
 ### Upgrading from 1.4.0
@@ -477,7 +480,7 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
   is 8 to 11 % slower than in 1.4.0 (each write registers its payloads before
   the engine insert, in the same lock hold; a write of more than 4096 payloads
   registers them before that hold, 4096 at a time). While a log's payload
-  table grows into memory the process has not used, it is 9 to 17 % faster,
+  table grows into memory the process has not used, it takes 9 to 17 % less time,
   since that table takes fewer page faults. That is the case
   `benchmarks/accepted.txt` signs at a ceiling of 1.10. A log at a steady size
   takes no page faults on either version, and there an append runs about 80
@@ -549,7 +552,8 @@ part of an `extend()`'s input unstored, as below. After the other errors below, 
 - On a free-threaded build one failed allocation no longer crashes the process in `next_batch()`, `copy_timestamps()`,
   a span's `objects().copy()`, `to_numpy()` once numpy is imported, `bulk_append()` of objects that are not a list or
   tuple, `extend()` of a sized input, or the list `copy.copy` builds for `extend()`'s copy of a held error:
-  free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes there, and timelog builds no such list. The copy takes
+  free-threaded CPython's `PyList_New` can crash there when it cannot allocate a list's items (3.13 to 3.15, up to
+  the patch release that fixes it), and timelog builds no such list. The copy takes
   `copy.copy`'s steps without its list, and 3.13t makes none, as it would drop it. The copy can still crash in
   CPython where the class's own copy code builds a list, where its constructor arguments are not an exact tuple,
   for a stock `ExceptionGroup` made from a sequence that is no list or tuple, and for a class whose `args` cannot

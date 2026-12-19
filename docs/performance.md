@@ -28,7 +28,8 @@ through the Python facade, on CPython 3.13.12. A ratio below 1 means v1.5.0 is f
 | `range(t1, t2)`, random keys | ns per iterator, no record read | 823.0 | 734.9 | 0.89 | 0.97 |
 
 Provenance: AMD Ryzen AI 7 PRO 350, Linux x86_64, power-saver profile with a 2 GHz cap, main thread on core 12 and the
-maintenance worker on core 14, CPython 3.13.12 and 3.14.3t, 2026-11-09, v1.5.0's tree of that day. Each side ran the
+maintenance worker on core 14 (the harness ran under `taskset -c 12,14`; `--cpu 12` keeps the worker on the other
+inherited cores), CPython 3.13.12 and 3.14.3t, 2026-11-09, v1.5.0's tree of that day. Each side ran the
 harness interleaved, five times on 3.13 and three on 3.14t; a figure is the median of those medians, and the largest
 spread (interquartile range over median) of any row is 0.03 on 3.13 and 0.04 on 3.14t. The harness's own line, its
 paths shortened and its commit left out: `timelog 1.5.0, extension sha256 b6340dfe6eb7, asserts off, Python 3.13.12,
@@ -58,16 +59,19 @@ one cost O(T) in the T tombstones already pending, so the figure grew with the l
 now cost O(log T + k) and the three rows are level. A delete that lands before pending tombstones still shifts them
 once, O(T). `delete_before` costs about 30 ns more than in v1.4.0.
 
-On a free-threaded build a `next_batch()` call of few rows costs more than in v1.4.0. The list it returns grows from
-one slot: free-threaded CPython's `PyList_New`, 3.13 to 3.15, crashes when the allocation of a list at its size fails
-(F-295). One row takes 1.18 times v1.4.0's time and eight rows 1.14 times on 3.14.3t; on 3.13.12, which allocates the
-list at its size, they read 1.04 and 1.02. By callgrind with a fixed hash seed the two calls run 1.08 and 1.11 times
-v1.4.0's instructions on 3.14t. Per row, a batch of 4,096 reads 1.015 on 3.14t and 0.998 on 3.13 by
-`benchmarks/ab.py`'s `py_next_batch`. Each process builds a manual log of 200,000 rows as `benchmarks/micro.py` does,
-flushed and compacted, and takes the best of five loops of 100,000 `next_batch(1)` calls, or 20,000 `next_batch(8)`,
-each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, on this release's code on
-18 Dec 2026 under the balanced profile. A figure is the median; the one-row figure's spread, 0.115, is over the 0.10 that
-`ab.py` counts as noise.
+On a free-threaded build a `next_batch()` call of few rows costs more than in v1.4.0. The list it returns starts with
+one item and grows (F-295): free-threaded CPython's `PyList_New(n)` can crash the process when the list's item array
+cannot be allocated, in 3.13 to 3.15 up to the patch release that fixes it (3.15.2 has the bug). A failed allocation
+of the list object itself raises `MemoryError`. On 3.14.3t `next_batch(1)` takes 1.18 times v1.4.0's time and
+`next_batch(8)` 1.14 times; on 3.13.12, which allocates the list at its size, they read 1.04 and 1.02. Other sizes
+were not timed. Each process builds a manual log of 200,000 rows, flushed and compacted as `benchmarks/micro.py`'s
+`loaded()` builds its 100,000, and takes the best of five loops of 100,000 `next_batch(1)` calls, or 20,000
+`next_batch(8)`, each on a fresh iterator. The two versions alternate, 15 processes each, pinned to core 12, on this
+release's code on 18 Dec 2026 under the balanced profile. A figure is the median of the 15 bests; the one-row figure's
+spread, largest minus smallest over the median, is 0.115. By callgrind with a fixed hash seed the two calls run 1.08
+and 1.11 times v1.4.0's instructions on 3.14t. Per row, a scan of 100,000 rows in `next_batch(4096)` calls, its short
+last batch and the empty call that ends it included, reads 1.015 on 3.14t and 0.998 on 3.13 (`benchmarks/ab.py`'s
+`py_next_batch`, 15 processes a side on cores 12 and 14).
 
 `bulk_append` against the other two ways to write records, v1.5.0, from the table above:
 

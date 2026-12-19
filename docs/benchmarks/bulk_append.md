@@ -5,10 +5,11 @@ path: v1.5.0 first, then the v1.3 run that introduced it.
 
 ## Results on v1.5.0 (2026-11-09)
 
-`demo/bench_api.py --cpu 12`, 200,000 records, distinct dict payloads, a fresh log of the default
-configuration per run, ns/record, the median of five interleaved runs of the harness on CPython 3.13.12 and of three on
-3.14.3t, each the median of 10 runs after 3 warm-ups. The largest spread of these rows is 0.04. AMD Ryzen AI 7 PRO 350,
-power-saver profile with a 2 GHz cap, main thread on core 12, worker on core 14.
+`taskset -c 12,14 python3 demo/bench_api.py --cpu 12`, 200,000 records, distinct dict payloads, a fresh log per run
+of the default configuration but `busy_policy="silent"`, ns/record, the median of five interleaved runs of the
+harness on CPython 3.13.12 and of three on 3.14.3t, each the median of 10 runs after 3 warm-ups. The largest spread of
+these rows is 0.04. AMD Ryzen AI 7 PRO 350, power-saver profile with a 2 GHz cap, main thread on core 12, worker on
+core 14: the harness starts the worker on the cores it inherits but the `--cpu` one.
 
 | Path | 3.13 | Relative | 3.14t | Relative | v1.4.0 on 3.13 |
 |------|-----:|-----:|-----:|-----:|-----:|
