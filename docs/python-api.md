@@ -61,13 +61,12 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   raises the plain `TimelogError` "Timelog is closed", with the note of the rows committed: those rows went with
   the closed log; so does any other error after such a close. An `extend()` that raises checks once more after it
   closes its input: a reopen after the error took the note of the rows committed, or said "All records were
-  committed" or "Timelog is closed", by the code that close runs (such as a warning hook), a `sys.monitoring`
-  callback, a signal handler or another thread, even one that reopens it right as a commit finds it closed, makes
-  that false, so the error gives way to the rule's `TimelogError`, raised from it; that holds for "Timelog is
-  closed" when code `extend()` ran before it stored a row, such as the input's `__iter__` or `len()` or
-  `mostly_ordered`'s `__bool__`, closed the log too, and for any error the stream took
-  before its first commit, even when a payload's `__del__` reopened the log as the
-  stream released the rows it had not stored. A stop that is not an `Exception`, such as
+  committed" or "Timelog is closed", by a payload's `__del__` as the stream released the rows it had not stored, the
+  code that close runs (such as a warning hook), a `sys.monitoring` callback, a signal handler or another thread,
+  even one that reopens it right as a commit finds it closed, makes that false, so the error gives way to the rule's
+  `TimelogError`, raised from it; that holds for "Timelog is closed" when code `extend()` ran before it stored a
+  row, such as the input's `__iter__` or `len()` or `mostly_ordered`'s `__bool__`, closed the log too, and for any
+  error the stream took before its first commit. A stop that is not an `Exception`, such as
   `KeyboardInterrupt` or `SystemExit`, comes itself, with no note, unless the input's close raises: the note
   `extend()` put on it while only `extend()` held it comes off in place, even when code took the stop since, such as
   a `sys.monitoring` callback; when the close raises, the stop keeps that note in the chain of what comes. On 3.13t,
