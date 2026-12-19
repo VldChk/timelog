@@ -81,7 +81,9 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   stands, with no note after a first commit. The error of a sized input's check, which `extend()`
   runs whole before the stream, stands too, even one that names the floor the call read. An
   `extend()` on a log closed before the call raises "Timelog is closed" before it reads a
-  row, and that error stands. A reopen with another `min_ts` before the first commit stores nothing and raises
+  row, and that error stands, unless a reopen, such as another thread's or a callback's, lands before the
+  binding reads the log: the call then goes on into the reopened log. A reopen with another `min_ts` before
+  the first commit stores nothing and raises
   `TimelogError` too, when the call's check, which compares the `min_ts` values, or its first commit, which counts
   no `min_ts` as `TL_TS_MIN`, sees the new floor. A change that neither sees returns normally: one undone before
   then, or one the check missed to a floor the commit counts as equal or with no row left to commit. Each row

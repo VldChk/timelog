@@ -5003,9 +5003,10 @@ def test_f424_a_close_with_no_reopen_from_before_extend_s_stream_keeps_timelog_i
 
 
 def test_f424_a_log_closed_before_extend_keeps_the_facade_s_timelog_is_closed():
-    """F-424, no false positive: a log closed before extend() is called raises the facade's own "Timelog is closed"
-    from its entry check, before any row is read; that error is not one extend() takes, so a callback that would reopen
-    the log as extend() takes an error does not run, and the error and the closed log stand."""
+    """F-424, no false positive: a log closed before extend() is called raises "Timelog is closed" from the facade's
+    entry check, the binding's min_ts() error since F-444, before any row is read; that error is not one extend()
+    takes, so a callback that would reopen the log as extend() takes an error does not run, and the error and the
+    closed log stand."""
     log = Timelog(maintenance="disabled")
     log.close()
     read = []
