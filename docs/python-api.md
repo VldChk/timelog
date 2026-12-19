@@ -86,7 +86,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   code, such as a `finally` clause, or by another thread, as the error leaves the input: the error
   stands, with no note after a first commit. Code that raises as `extend()` handles its error, such as a
   `sys.monitoring` callback, a trace function or a signal handler, stops that check: what it raises comes, and when
-  that is the call's own error, it keeps its note, even when that code closed and reopened the log. An error
+  that is the call's own error, it keeps its note, even when that code closed and reopened the log; but what such
+  code raises while the input closes is the close's error, as above. An error
   raised by code that `extend()` runs before the
   stream, such as `mostly_ordered`'s `__bool__`, a `len()` or a sized input's check, which `extend()` runs
   whole before the stream, stands too, even "Timelog is closed" or one that names the floor the call read. An
