@@ -158,8 +158,8 @@ Source of truth for Python behavior: `python/timelog/__init__.py`.
   of a Ctrl-C, that Python raises after the open can make `reopen()` or `configure()` raise with the log open on the
   new engine, with the old options, the new ones or a mix; its `min_ts` floor is the new one, set with the engine.
   `close()` it and reopen it with the options you want. Two opens that overlap, which breaks the lifecycle rule
-  (Threads), are another: the options of the one that finishes last stay, the log's `mostly_ordered_default` and
-  those a later `reopen()` keeps, even on the other's engine. Pass every option to that `reopen()`.
+  (Threads), are another: the options a later `reopen()` keeps are those of the call that finishes last, even on the
+  other's engine, and the log's `mostly_ordered_default` can be either call's. Pass every option to that `reopen()`.
 - A second `reopen()` (or `__init__`) that reaches the binding's open while it opens the engine for another call,
   from another thread or from an argument's `__index__` / `__float__` that the binding converts, raises
   `TimelogError("Timelog initialization already in progress")`. The first call finishes when the second came from
