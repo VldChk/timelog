@@ -5369,15 +5369,17 @@ def test_f459_a_reopen_in_the_unit_warning_s_hook_meets_the_floor_of_the_log_the
     it with a floor above a row had the call store that row below the floor of the log that holds it, and return. The
     calls compare the row, or the batch's smallest timestamp, with the floor published with the engine they store
     into, under the lock that publishes it: a row below it raises the ValueError that names that floor, the log stays
-    open and empty, and each payload's reference and live-table entry are given back. Of the two batches, one has its
-    smallest row before the row that warns; the other has it after, where the row loop, which reads the floor again
-    after a warning, refuses it before its own warning. A reopen with a lower floor or none stores the rows. extend(),
-    the control, keeps the lifecycle rule's TimelogError for a floor change and stores the rows when the floor
-    stays."""
+    open and empty, and each payload's reference and live-table entry are given back. Two batches have their smallest
+    row before the row that warns, the second at index 1; two have a row below the new floor after it, where the row
+    loop, which reads the floor again after a warning, refuses that row before its own warning. The error names the
+    first row below the floor, in [5, T, 5] the one checked before the reopen raised it. A reopen with a lower floor or
+    none stores the rows. extend(), the control, keeps the lifecycle rule's TimelogError for a floor change and stores
+    the rows when the floor stays."""
     T = _F459_T
     got = {(call, tuple(ts), floor): _f459_write(call, ts, floor)
            for call, ts in (("append", [T]), ("setitem", [T]), ("bulk_append", [T]), ("bulk_append", [5, T]),
-                            ("bulk_append", [T + 5, T]), ("extend", [T]))
+                            ("bulk_append", [7, 5, T]), ("bulk_append", [T + 5, T]), ("bulk_append", [5, T, 5]),
+                            ("extend", [T]))
            for floor in (min(ts) + 1, 1, None)}
     one = f"ValueError: timestamp {T} is below min_ts boundary ({T + 1})"
     bulk = "ValueError: bulk_append() timestamp {} at index {} is below min_ts {}"
@@ -5389,10 +5391,13 @@ def test_f459_a_reopen_in_the_unit_warning_s_hook_meets_the_floor_of_the_log_the
                                (None, 1, False, [T], 1, [1], 1))
         want[call, (T,), None] = (None, 1, False, [T], None, [1], 1)
     want["bulk_append", (5, T), 6] = (bulk.format(5, 0, 6), 1, False, [], 6, [0, 0], 0)
+    want["bulk_append", (7, 5, T), 6] = (bulk.format(5, 1, 6), 1, False, [], 6, [0, 0, 0], 0)
     want["bulk_append", (T + 5, T), T + 1] = (bulk.format(T, 1, T + 1), 1, False, [], T + 1, [0, 0], 0)
-    for ts, runs in (((5, T), 1), ((T + 5, T), 2)):   # the reopen arms the warning again: T warns once more
+    want["bulk_append", (5, T, 5), 6] = (bulk.format(5, 0, 6), 1, False, [], 6, [0, 0, 0], 0)
+    # the reopen arms the warning again: in [T + 5, T] the row at T warns once more
+    for ts, runs in (((5, T), 1), ((7, 5, T), 1), ((T + 5, T), 2), ((5, T, 5), 1)):
         for floor in (1, None):
-            want["bulk_append", ts, floor] = (None, runs, False, sorted(ts), floor, [1, 1], 2)
+            want["bulk_append", ts, floor] = (None, runs, False, sorted(ts), floor, [1] * len(ts), len(ts))
     assert got == want
 
 

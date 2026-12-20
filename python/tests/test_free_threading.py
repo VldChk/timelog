@@ -579,7 +579,7 @@ _F211_RACE = dedent(
             try:
                 log.bulk_append(ts, objs) if write == "bulk_append" else log.extend(rows())
                 how.append("stored")
-            except TimelogError as e:
+            except (TimelogError, ValueError) as e:
                 how.append(f"{type(e).__name__}: {e}")
 
         h0 = Timelog._test_holds()
@@ -588,8 +588,8 @@ _F211_RACE = dedent(
         while Timelog._test_holds() == h0 and not at.is_set():   # until the write is in its window: a count, no sleep
             pass
         log.close()
-        if race == "reopen":
-            log.reopen(maintenance="disabled")
+        if race != "close":   # "floor": the reopened log's min_ts is above the batch's first row (F-459)
+            log.reopen(maintenance="disabled", min_ts=1 if race == "floor" else None)
         go.set()
         t.join()
         holds, rows_stored = Timelog._test_holds() - h0, 0 if log.closed else len(log)
@@ -605,7 +605,7 @@ _F211_RACE = dedent(
 )
 
 
-@pytest.mark.parametrize("write, race", [("bulk_append", "close"), ("bulk_append", "reopen")])
+@pytest.mark.parametrize("write, race", [("bulk_append", "close"), ("bulk_append", "reopen"), ("bulk_append", "floor")])
 def test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads(run_isolated, monkeypatch, write, race):
     """F-211: a write of more than 4,096 payloads registers them before it takes the log's lock, then compares the
     handle context it registered in with the log's current one. Twenty times another thread runs close(), or close()
@@ -615,7 +615,9 @@ def test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads(run
     A close() alone refuses the write, and every payload is freed once the test drops its own references. After a
     reopen() the write takes its registrations back and starts over in the new context: every row is stored, each
     with its payload alive, and close() frees them all. Without the compare the rows of the new engine point at
-    payloads the old context released; without the unlock the write waits for its own lock for ever.
+    payloads the old context released; without the unlock the write waits for its own lock for ever. A reopen() with
+    min_ts=1 has the write start over too, then refuse its batch under the lock with the ValueError that names the
+    floor of the log it would go into: row 0 is below it, so no row is stored and every payload is freed (F-459).
     extend() joins this test as one more `write` value, for RT-1's check between chunks: its race point is its input's
     half (the child's rows()). It never enters this window: its chunks of 1,024 rows take the small path, and
     bulk_append() is the one public call that takes the large one."""
@@ -631,6 +633,8 @@ def test_f211_a_close_or_a_reopen_while_a_batch_write_registers_its_payloads(run
     rounds = run_isolated(_F211_RACE, write, race, 20, n, timeout=90)
     for r in rounds:   # no row or every row; a stored row keeps its payload; a refused write and close() free them
         assert r["rows"] in (0, n) and r["alive"] == r["rows"] and r["left"] == 0, f"{r} in {rounds}"
-    want = ({"how": "TimelogError: Timelog is closed", "holds": chunks, "rows": 0} if race == "close" else
-            {"how": "stored", "holds": 2 * chunks, "rows": n})
+    want = {"close": {"how": "TimelogError: Timelog is closed", "holds": chunks, "rows": 0},
+            "reopen": {"how": "stored", "holds": 2 * chunks, "rows": n},
+            "floor": {"how": "ValueError: bulk_append() timestamp 0 at index 0 is below min_ts 1", "holds": 2 * chunks,
+                      "rows": 0}}[race]
     assert [{k: r[k] for k in want} for r in rounds] == [want] * 20, f"trigger not reached: {rounds}"
