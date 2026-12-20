@@ -282,9 +282,9 @@ since every capture held that lock already. No call, status or result changes, s
 
 ### Windows, macOS and arm64
 
-Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 6536d63b on the other
-platforms on 19 Dec 2026, for pull request #26: run 50518008133 of `tests-pr.yml` and the runs beside it. Later
-commits change only the documentation and the reader threads' start and stop in two core tests (F-394, below).
+Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 7e908ea3 on the other
+platforms on 20 Dec 2026, for pull request #26: run 50636966351 of `tests-pr.yml` and the runs beside it. Later
+commits change only the documentation.
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
