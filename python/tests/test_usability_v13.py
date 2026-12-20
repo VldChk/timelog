@@ -148,6 +148,8 @@ class TestContainerProtocol:
     def test_f089_contains_cost_does_not_grow_with_l1_segments(self):
         # 1.4.0 visited every L1 segment per point lookup: `in` was ~8x slower
         # at 5,000 segments than at 500. A ratio, so machine speed cancels.
+        # Eight keys, each looked up 50 times, keep their segments in the cache, so the ratio is the lookup's
+        # own work: 400 scattered keys also timed cache misses, which passed 4x on hosted macOS runners (F-441).
         import statistics
 
         hour = 3_600_000
@@ -162,9 +164,10 @@ class TestContainerProtocol:
             while log.maint_step():
                 pass
             assert log.stats()["storage"]["segments_l1"] == segments  # trigger state
+            keys = [(i * 7919 % segments) * hour + 1000 for i in range(8)]
             ns = []
             for w in range(400):
-                key = (w * 7919 % segments) * hour + 1000
+                key = keys[w % 8]
                 t0 = time.perf_counter_ns()
                 found = key in log
                 ns.append(time.perf_counter_ns() - t0)
