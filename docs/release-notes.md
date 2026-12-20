@@ -282,8 +282,8 @@ since every capture held that lock already. No call, status or result changes, s
 
 ### Windows, macOS and arm64
 
-Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 7e908ea3 on the other
-platforms on 20 Dec 2026, for pull request #26: run 50636966351 of `tests-pr.yml` and the runs beside it. Later
+Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 14ecca1f on the other
+platforms on 20 Dec 2026, for pull request #26: run 50643596475 of `tests-pr.yml` and the runs beside it. Later
 commits change only the documentation.
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
@@ -297,7 +297,10 @@ commits change only the documentation.
 - On Windows, `sealed_wait_ms` or `maintenance_wakeup_ms` at 4,294,967,295 ms waits 49.7 days, not forever (F-036).
   The Windows jobs ran its test, which waits at that value and ends at a signal. No run waits the 49.7 days.
 - macOS on Apple silicon: the test jobs on 3.12 to 3.15 built the binding without `_POSIX_C_SOURCE`, as F-258
-  changed, and passed the C tests and the Python tests.
+  changed, and passed the C tests and the Python tests. One Python test failed now and then on these runners, on
+  3.12 and 3.15 (F-441): `test_f089_contains_cost_does_not_grow_with_l1_segments` timed `in` on 400 scattered keys,
+  whose cache misses grow with the number of L1 segments. It now times eight keys looked up 50 times each. No
+  outcome of the library failed.
 - macOS's timer signal lands late, and two timing bounds of the durability slice, a harness in the Python tests,
   failed there in earlier runs. The slice now counts a stream's Ctrl-C stops before the input's end, not one stop
   before its half, and on macOS as on Linux needs two of them in its 40 programs. In Release builds on macOS it
