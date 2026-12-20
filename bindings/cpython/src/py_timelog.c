@@ -2707,7 +2707,7 @@ PyTimelog_append(PyTimelog* self, PyObject *const *args, Py_ssize_t nargs,
         obj = obj_or_none;
     }
 
-    /* min_ts floor guard (single source of truth; matches facade _check_min_ts).
+    /* min_ts floor guard (single source of truth).
      * Atomic acquire-load with flag-before-value ordering, paired with the
      * release stores in PyTimelog_init's publish (and _set_min_ts_floor, which
      * the facade no longer calls): the bound read is the one stored with the
@@ -3633,9 +3633,10 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
     }
 
     /* min_ts floor, TL_TS_MIN for none: read with the same acquire pairing
-     * as append(), before the rows and again after a row's unit warning,
-     * whose hook may reopen the log. A reopen since a row was checked meets
-     * the check of the batch's smallest timestamp under core_lock (F-459). */
+     * as append(), before the rows and again after a row's unit check,
+     * whose warning's hook may reopen the log. A reopen since a row was
+     * checked meets the check of the batch's smallest timestamp under
+     * core_lock (F-459). */
     long long floor_v = tl_py_floor_now(self);
     long long min_v = TL_TS_MAX;
 
@@ -3645,10 +3646,14 @@ bulk_append_impl(PyTimelog* self, PyObject* args, PyObject* kwds, int* stored)
         if (tl_py_validate_record_ts(ts_ll) < 0 ||
             ts_ll < floor_v ||
             (armed && ts_ll > TL_PY_UNIT_BOUND && tl_py_unit_check(self, ts_ll, 1) < 0)) {
-            if (!PyErr_Occurred()) {
+            if (!PyErr_Occurred()) {   /* below the floor: name the first row below it */
+                Py_ssize_t k = 0;      /* (row i, or an earlier one if a hook raised the floor) */
+                while ((long long)records[k].ts >= floor_v) {
+                    k++;
+                }
                 PyErr_Format(PyExc_ValueError,
                     "bulk_append() timestamp %lld at index %zd is below "
-                    "min_ts %lld", ts_ll, i, floor_v);
+                    "min_ts %lld", (long long)records[k].ts, k, floor_v);
             }
             for (Py_ssize_t j = 0; j < i; j++) {
                 Py_DECREF(PyTuple_GET_ITEM(seq, j));
