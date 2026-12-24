@@ -67,7 +67,9 @@ mutation leg run. On a pushed commit the full tier gives SKIP for those three le
 for perf without `--perf-base` once its gate tests pass, and exits 3 when no leg fails, by design. For
 1.5.0 the rigor tier ran every leg but mutation, which moves to 2.0, and perf, in whose
 place `benchmarks/ab.py` compared the release with 1.4.0. The release note says that the
-tier ran on a private commit whose tree differs from the tag's only in `lab/`.
+tier ran on a private commit whose tree differs from the tag's only in `lab/`, in a time
+limit on the `nm` call of `test_f040_the_extension_carries_no_test_seams` (F-490), and in
+the lines that say so.
 
 ```bash
 python3 demo/ci/validate_matrix.py --root DIR --tier quick            # c-asan, py-313, py-314t, static, durability

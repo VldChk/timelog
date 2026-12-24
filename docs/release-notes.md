@@ -12,8 +12,9 @@ review of 1.4.0.
 Validation matrix green: the rigor tier of `demo/ci/validate_matrix.py`, the full
 tier with long oracle, fuzz and durability budgets, ran on a private commit with
 every leg but two: mutation testing, which moves to 2.0, and perf, in whose place
-`benchmarks/ab.py` compared this release with 1.4.0. This tag's commit is its
-twin: their trees differ only in `lab/` (`docs/testing-and-ci.md`).
+`benchmarks/ab.py` compared this release with 1.4.0. This tag's tree differs from
+that commit's only in `lab/`, in a time limit on one test's `nm` call (F-490) and
+in the lines that say so (`docs/testing-and-ci.md`).
 
 Performance against 1.4.0, on one machine (tables, conditions and the comparison
 with plain lists: `docs/performance.md`): `bulk_append()` is 1.51 times faster,
@@ -284,7 +285,7 @@ since every capture held that lock already. No call, status or result changes, s
 
 Local validation runs on Linux on x86-64 only. GitHub's jobs ran the sources of commit 14ecca1f on the other
 platforms on 20 Dec 2026, for pull request #26: run 50643596475 of `tests-pr.yml` and the runs beside it. Later
-commits change only the documentation.
+commits change only the documentation and one test's time limit (F-490, below).
 
 - Windows, MSVC: the test jobs on CPython 3.12 to 3.15 passed the core's C tests, the binding's C tests and the
   Python tests. The core's Debug build passed its tests in `core-debug-windows`. The Windows subinterpreter and
@@ -301,6 +302,10 @@ commits change only the documentation.
   3.12 and 3.15 (F-441): `test_f089_contains_cost_does_not_grow_with_l1_segments` timed `in` on 400 scattered keys,
   whose cache misses grow with the number of L1 segments. It now times eight keys looked up 50 times each. No
   outcome of the library failed.
+- macOS wheels for x86-64 run their tests under Rosetta. At the TestPyPI dry run, on 24 Dec 2026, one Python test
+  hung there (F-490): `test_f040_the_extension_carries_no_test_seams` waited on `nm`, which never answered, until
+  pytest's 120 s limit ended the run. It now gives `nm` 60 seconds and then skips; the test jobs' build trees still
+  run its check. No outcome of the library failed.
 - macOS's timer signal lands late, and two timing bounds of the durability slice, a harness in the Python tests,
   failed there in earlier runs. The slice now counts a stream's Ctrl-C stops before the input's end, not one stop
   before its half, and on macOS as on Linux needs two of them in its 40 programs. In Release builds on macOS it

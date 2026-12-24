@@ -3028,11 +3028,15 @@ def test_f143_payload_del_reenters_the_log_during_release():
 
 def test_f040_the_extension_carries_no_test_seams():
     """F-040: the extension links libtimelog, not the tests' timelog_hooks. nm
-    reads a build tree's module; a wheel's stripped module has no symbols."""
+    reads a build tree's module; a wheel's stripped module has no symbols.
+    F-490: macOS's nm never answered under Rosetta, in the x86_64 wheel's tests."""
     nm = shutil.which("nm")
     if nm is None:
         pytest.skip("no nm")
-    p = subprocess.run([nm, _timelog.__file__], capture_output=True, text=True)
+    try:
+        p = subprocess.run([nm, _timelog.__file__], capture_output=True, text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        pytest.skip("nm did not answer in 60 s (F-490): the build tree's run checks it")
     if "no symbols" in p.stderr:
         pytest.skip("a stripped module: the build tree's run checks it")
     assert p.returncode == 0, p.stderr
