@@ -427,8 +427,8 @@ TEST(dealloc_with_pins_warning)
     PyTimelog* tl = create_timelog_custom("disabled", "raise");
     ASSERT_NOT_NULL(tl);
 
-    /* Simulate active snapshot by incrementing pins */
-    tl_py_pins_enter(tl->handle_ctx);
+    /* Simulate active snapshot by incrementing pins (pin leaked by design) */
+    (void)tl_py_pins_enter(tl->handle_ctx);
     ASSERT_EQ(tl_py_pins_count(tl->handle_ctx), 1);
 
     /*
@@ -551,41 +551,25 @@ TEST(stress_start_stop_cycles)
 /*===========================================================================
  * EBUSY Integration Tests (PyTimelog)
  *
- * Tests for TL_EBUSY (backpressure) handling.
- *
- * Note: Triggering real EBUSY requires filling the memtable to trigger seal
- * while maintenance is disabled. These tests verify the policy configuration
- * is correct and exception types are raised properly.
+ * A real TL_EBUSY: a tiny memtable and manual maintenance fill the sealed queue.
+ * python/tests/test_append_contract.py covers extend, delete and the policies.
  *===========================================================================*/
-
-TEST(ebusy_raise_exception)
-{
-    /*
-     * Verify TimelogBusyError exception type exists and is correct.
-     * With "raise" policy, EBUSY would raise TimelogBusyError.
-     */
-    PyTimelog* tl = create_timelog_custom("disabled", "raise");
-    ASSERT_NOT_NULL(tl);
-    ASSERT_EQ(tl->busy_policy, TL_PY_BUSY_RAISE);
-
-    ASSERT(test_timelog_busy_error != NULL);
-
-    close_and_dealloc(tl);
-}
 
 TEST(ebusy_raise_triggers_exception)
 {
     /*
      * Trigger a real TL_EBUSY by forcing frequent seals in manual mode.
-     * With busy_policy="raise", append must raise TimelogBusyError.
+     * With busy_policy="raise", append must raise TimelogBusyError, and the
+     * row that raised stays stored (F-136): TL_EBUSY means committed.
      */
-    PyTimelog* tl = create_timelog_custom_with_memtable("disabled", "raise", 64);
+    PyTimelog* tl = create_timelog_custom_with_memtable("disabled", "raise", 256);  /* the floor (F-153) */
     ASSERT_NOT_NULL(tl);
 
     PyObject* append_method = PyObject_GetAttrString((PyObject*)tl, "append");
     ASSERT_NOT_NULL(append_method);
 
     bool saw_busy = false;
+    Py_ssize_t appended = 0;
     for (int i = 0; i < 10000; i++) {
         PyObject* obj = PyDict_New();
         PyObject* ts = PyLong_FromLongLong(1000 + i);
@@ -599,6 +583,7 @@ TEST(ebusy_raise_triggers_exception)
 
         PyObject* result = PyObject_Call(append_method, args, NULL);
         Py_DECREF(args);
+        appended = i + 1;
 
         if (result == NULL) {
             if (PyErr_ExceptionMatches(test_timelog_busy_error)) {
@@ -614,114 +599,10 @@ TEST(ebusy_raise_triggers_exception)
     }
 
     ASSERT(saw_busy);
+    uint64_t stored = 0;
+    ASSERT_EQ(TL_OK, tl_count(tl->tl, &stored));
+    ASSERT_EQ((uint64_t)appended, stored);   /* the row that raised is in */
     Py_DECREF(append_method);
-    close_and_dealloc(tl);
-}
-
-TEST(ebusy_silent_no_exception)
-{
-    /*
-     * Verify silent policy is configured correctly.
-     * With "silent" policy, EBUSY would return success without exception.
-     */
-    PyTimelog* tl = create_timelog_custom("disabled", "silent");
-    ASSERT_NOT_NULL(tl);
-    ASSERT_EQ(tl->busy_policy, TL_PY_BUSY_SILENT);
-
-    close_and_dealloc(tl);
-}
-
-TEST(ebusy_flush_triggers_segment)
-{
-    /*
-     * Verify flush policy is configured correctly.
-     * With "flush" policy, EBUSY would trigger a flush before returning.
-     *
-     * Note: We cannot directly observe flush call. This test verifies
-     * the policy is configured. Behavior-based assertion would require
-     * checking segment count before/after EBUSY, but triggering EBUSY
-     * requires filling memtable which is complex to set up in unit test.
-     */
-    PyTimelog* tl = create_timelog_custom("background", "flush");
-    ASSERT_NOT_NULL(tl);
-    ASSERT_EQ(tl->busy_policy, TL_PY_BUSY_FLUSH);
-
-    /* Verify engine is operational */
-    ASSERT(tl->tl != NULL);
-    ASSERT_EQ(tl->closed, 0);
-
-    close_and_dealloc(tl);
-}
-
-TEST(ebusy_extend_partial_commit)
-{
-    /*
-     * Test extend behavior - items are committed sequentially.
-     * If EBUSY occurs mid-batch, prior items remain committed.
-     *
-     * This test verifies the extend mechanism works correctly.
-     * Actual EBUSY partial commit requires filling memtable.
-     */
-    PyTimelog* tl = create_timelog_custom("disabled", "raise");
-    ASSERT_NOT_NULL(tl);
-
-    /*
-     * Create list of (ts, obj) tuples using dicts (non-immortal).
-     *
-     * Refcount protocol:
-     * - PyDict_New() returns new ref (refcnt=1)
-     * - PyLong_FromLongLong() returns new ref (refcnt=1)
-     * - PyTuple_Pack() INCREFs all its arguments
-     * - We must DECREF the timestamps after tuple creation
-     * - DO NOT DECREF obj1/2/3 - they'll be freed when list destroys tuples
-     */
-    PyObject* obj1 = PyDict_New();
-    PyObject* obj2 = PyDict_New();
-    PyObject* obj3 = PyDict_New();
-    ASSERT_NOT_NULL(obj1);
-    ASSERT_NOT_NULL(obj2);
-    ASSERT_NOT_NULL(obj3);
-
-    PyObject* ts1 = PyLong_FromLongLong(1000);
-    PyObject* ts2 = PyLong_FromLongLong(2000);
-    PyObject* ts3 = PyLong_FromLongLong(3000);
-    ASSERT_NOT_NULL(ts1);
-    ASSERT_NOT_NULL(ts2);
-    ASSERT_NOT_NULL(ts3);
-
-    PyObject* list = PyList_New(3);
-    ASSERT_NOT_NULL(list);
-    PyList_SET_ITEM(list, 0, PyTuple_Pack(2, ts1, obj1));
-    PyList_SET_ITEM(list, 1, PyTuple_Pack(2, ts2, obj2));
-    PyList_SET_ITEM(list, 2, PyTuple_Pack(2, ts3, obj3));
-
-    /* DECREF timestamps since PyTuple_Pack INCREF'd them */
-    Py_DECREF(ts1);
-    Py_DECREF(ts2);
-    Py_DECREF(ts3);
-
-    PyObject* extend_method = PyObject_GetAttrString((PyObject*)tl, "extend");
-    ASSERT_NOT_NULL(extend_method);
-
-    PyObject* args = PyTuple_Pack(1, list);
-    PyObject* result = PyObject_Call(extend_method, args, NULL);
-    ASSERT_NOT_NULL(result);  /* Should succeed */
-    Py_DECREF(result);
-
-    Py_DECREF(args);
-    Py_DECREF(extend_method);
-    Py_DECREF(list);  /* Destroys tuples, which DECREF one ref to obj1/2/3 each */
-
-    /*
-     * DECREF our original refs to obj1/2/3.
-     * After PyTuple_Pack: refcnt=2 (our ref + tuple's ref)
-     * After Py_DECREF(list): refcnt=1 (tuple destroyed, only our ref remains)
-     * After these DECREFs: refcnt=0 (freed)
-     */
-    Py_DECREF(obj1);
-    Py_DECREF(obj2);
-    Py_DECREF(obj3);
-
     close_and_dealloc(tl);
 }
 
@@ -771,11 +652,7 @@ static void run_pytimelog_tests(void)
     run_stress_start_stop_cycles();
 
     printf("\n=== EBUSY Integration ===\n");
-    run_ebusy_raise_exception();
     run_ebusy_raise_triggers_exception();
-    run_ebusy_silent_no_exception();
-    run_ebusy_flush_triggers_segment();
-    run_ebusy_extend_partial_commit();
 
     printf("\n=== Error Mapping ===\n");
     run_error_mapping_overflow();

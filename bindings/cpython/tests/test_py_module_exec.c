@@ -866,6 +866,32 @@ TEST(dual_module_timelog_instances_keep_runtime_exception_context)
     Py_DECREF(right);
 }
 
+/* F-355: an exec that fails after TlPy_InitErrors leaves the two error classes in the module state, and no type
+ * holds the module yet, so no cycle forms. On a GIL build the module dies by refcount, which calls m_free and never
+ * m_clear: with no m_free the classes outlived the module. Free-threaded 3.14 frees a module only in a collection,
+ * which runs m_clear first, so there the test passes with or without m_free. */
+TEST(f355_a_failed_exec_frees_its_error_classes_with_the_module)
+{
+    PyObject* module = TlPy_Test_CreateModule();
+    ASSERT_NOT_NULL(module);
+    TlPy_Test_SetExecFailpoint(TL_PY_MODULE_FAIL_AFTER_ERRORS);
+    int rc = TlPy_Test_ExecModule(module);
+    TlPy_Test_SetExecFailpoint(TL_PY_MODULE_FAIL_NONE);
+    PyErr_Clear();
+    tl_py_module_state_t* st = TlPy_ModuleState(module);
+    PyObject* ref = st != NULL && st->exc_timelog_error != NULL ? PyWeakref_NewRef(st->exc_timelog_error, NULL) : NULL;
+    Py_DECREF(module);
+    ASSERT(rc < 0);
+    ASSERT_NOT_NULL(ref);   /* trigger: the exec made TimelogError before it failed */
+    PyGC_Collect();
+    PyObject* got = PyObject_CallNoArgs(ref);   /* the class, or None once it is gone */
+    Py_DECREF(ref);
+    ASSERT_NOT_NULL(got);
+    int alive = got != Py_None;
+    Py_DECREF(got);
+    ASSERT(!alive);
+}
+
 int main(void)
 {
     tlpy_init_python();
@@ -882,6 +908,7 @@ int main(void)
     run_retry_after_each_failpoint();
     run_two_module_objects_keep_distinct_module_state_and_exceptions();
     run_dual_module_timelog_instances_keep_runtime_exception_context();
+    run_f355_a_failed_exec_frees_its_error_classes_with_the_module();
 
     return tlpy_test_report();
 }
