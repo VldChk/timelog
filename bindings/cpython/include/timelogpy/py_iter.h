@@ -29,10 +29,6 @@
 #include "timelogpy/py_handle.h"
 #include "timelogpy/py_module_state.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 typedef struct tl_py_engine_ctx tl_py_engine_ctx_t;
 
 /*===========================================================================
@@ -77,23 +73,28 @@ typedef struct {
      */
     tl_py_engine_ctx_t* engine_ctx;
 
+    /** This iterator's snapshot pin (valid only when !closed). */
+    tl_py_pin_t* pin;
+
     /**
-     * Query range bounds for view() support.
+     * Query range bounds for view(), len() and repr().
      * Normalized at creation time so view() can create a PageSpanIter
      * covering the same range regardless of original factory method.
+     * range_unbounded: the range is [range_t1, +inf)
+     * (all(), since(), point(TL_TS_MAX)); range_t2 is then TL_TS_MAX.
      */
     tl_ts_t range_t1;
     tl_ts_t range_t2;
+    int range_unbounded;
 
     /**
-     * Exact count of remaining rows visible in this iterator snapshot.
-     *
-     * Initialized once at iterator creation for the iterator's normalized
-     * query bounds (any user-visible iterator has a valid count — the
-     * count-failure construction path never returns the object), then
-     * decremented after each successful next().
+     * len() = total - consumed. total, the visible rows of the range in the
+     * pinned snapshot, is counted on the first len() or repr(), never at
+     * creation (F-089); counted says it is. consumed: rows yielded so far.
      */
-    uint64_t remaining_count;
+    uint64_t consumed;
+    uint64_t total;
+    uint8_t counted;
 
     /**
      * State flag.
@@ -110,9 +111,5 @@ typedef struct {
 
 PyObject* TlPy_CreateTimelogIterType(PyObject* module);
 int TlPyTimelogIter_Check(PyObject* op, const tl_py_module_state_t* st);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* TL_PY_ITER_H */

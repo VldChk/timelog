@@ -31,7 +31,10 @@
 typedef struct tl_mutex {
     SRWLOCK lock;
 #ifdef TL_DEBUG
-    volatile DWORD owner;  /* Thread ID of owner; 0 means unlocked. */
+    /* Thread id (a 32-bit DWORD) of the owner; 0 means unlocked. Atomic,
+     * relaxed: lock and trylock read it before they acquire, while the
+     * owner may write it (F-035). */
+    tl_atomic_u32 owner;
 #endif
 } tl_mutex_t;
 
@@ -103,11 +106,15 @@ void tl_cond_wait(tl_cond_t* cv, tl_mutex_t* mu);
 
 /**
  * Bounded wait. @return true on a wake-up, false on timeout. Spurious
- * wake-ups are possible — callers must re-check their predicate.
+ * wake-ups are possible — callers must re-check their predicate. Every
+ * timeout is finite: UINT32_MAX waits 49.7 days on every platform.
  */
 bool tl_cond_timedwait(tl_cond_t* cv, tl_mutex_t* mu, uint32_t timeout_ms);
 
 void tl_cond_signal(tl_cond_t* cv);
+
+/** Wake every thread waiting on the condvar. */
+void tl_cond_broadcast(tl_cond_t* cv);
 
 /*===========================================================================
  * Thread
@@ -160,5 +167,12 @@ void tl_sleep_ms(uint32_t ms);
  * bounded-wait elapsed-time computations.
  */
 uint64_t tl_monotonic_ms(void);
+
+/*===========================================================================
+ * Process Identity
+ *===========================================================================*/
+
+/** Id of the calling process; a fork() child gets a new one. */
+uint64_t tl_process_id(void);
 
 #endif /* TL_SYNC_H */

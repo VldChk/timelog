@@ -28,117 +28,6 @@ static tl_status_t intervals_reserve(tl_intervals_t* iv, size_t min_cap) {
     return TL_OK;
 }
 
-static size_t intervals_lower_bound(const tl_intervals_t* iv, tl_ts_t ts) {
-    size_t lo = 0;
-    size_t hi = iv->len;
-
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (iv->data[mid].start < ts) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-
-    return lo;
-}
-
-static tl_status_t intervals_insert_at(tl_intervals_t* iv, size_t pos,
-                                       const tl_interval_t* interval) {
-    if (iv->len == SIZE_MAX) {
-        return TL_ENOMEM;
-    }
-
-    tl_status_t st = intervals_reserve(iv, iv->len + 1);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    if (pos < iv->len) {
-        memmove(&iv->data[pos + 1], &iv->data[pos],
-                (iv->len - pos) * sizeof(tl_interval_t));
-    }
-
-    iv->data[pos] = *interval;
-    iv->len++;
-    return TL_OK;
-}
-
-static tl_status_t intervals_split_at(tl_intervals_t* iv, tl_ts_t ts) {
-    if (iv->len == 0) {
-        return TL_OK;
-    }
-
-    size_t idx = intervals_lower_bound(iv, ts);
-    if (idx < iv->len && iv->data[idx].start == ts) {
-        return TL_OK;
-    }
-    if (idx == 0) {
-        return TL_OK;
-    }
-
-    size_t i = idx - 1;
-    tl_interval_t* cur = &iv->data[i];
-
-    if (!cur->end_unbounded && ts >= cur->end) {
-        return TL_OK;
-    }
-
-    tl_interval_t right = *cur;
-    right.start = ts;
-
-    cur->end_unbounded = false;
-    cur->end = ts;
-
-    return intervals_insert_at(iv, i + 1, &right);
-}
-
-static void intervals_coalesce(tl_intervals_t* iv) {
-    if (iv->len <= 1) {
-        return;
-    }
-
-    size_t write = 0;
-    for (size_t read = 0; read < iv->len; read++) {
-        const tl_interval_t* cur = &iv->data[read];
-
-        if (write == 0) {
-            iv->data[write++] = *cur;
-            continue;
-        }
-
-        tl_interval_t* prev = &iv->data[write - 1];
-        if (prev->end_unbounded) {
-            if (prev->max_seq == cur->max_seq) {
-                continue;
-            }
-            if (cur->start <= prev->start) {
-                iv->data[write - 1] = *cur;
-                continue;
-            }
-            prev->end_unbounded = false;
-            prev->end = cur->start;
-        }
-
-        if (!prev->end_unbounded &&
-            prev->max_seq == cur->max_seq &&
-            prev->end >= cur->start) {
-            if (cur->end_unbounded) {
-                prev->end_unbounded = true;
-                prev->end = 0;
-            } else if (cur->end > prev->end) {
-                prev->end = cur->end;
-            }
-            continue;
-        }
-
-        iv->data[write++] = *cur;
-    }
-
-    iv->len = write;
-}
-
 /*===========================================================================*/
 /* Lifecycle */
 /*===========================================================================*/
@@ -176,96 +65,128 @@ void tl_intervals_clear(tl_intervals_t* iv) {
 /* Insertion */
 /*===========================================================================*/
 
+static tl_status_t intervals_union_impl(tl_intervals_t* out,
+                                        const tl_interval_t* a, size_t a_len,
+                                        const tl_interval_t* b, size_t b_len);
+
+static bool interval_eq(const tl_interval_t* a, const tl_interval_t* b) {
+    return a->start == b->start && a->end_unbounded == b->end_unbounded &&
+           (a->end_unbounded || a->end == b->end) && a->max_seq == b->max_seq;
+}
+
+/* Room for min_cap intervals in the set iv, whose array is the refcounted
+ * buffer *rc, before a splice that writes from index first on (F-043). A
+ * reader holds the first iv->len intervals or fewer, so writing past them is
+ * safe even while it shares the buffer; rewriting one of them moves the set to
+ * a buffer of its own first (copy on write), and growth while shared copies too
+ * (tl_rcbuf_reserve). On error iv and *rc are unchanged. */
+static tl_status_t intervals_reserve_shared(tl_intervals_t* iv, tl_rcbuf_t** rc,
+                                            size_t first, size_t min_cap) {
+    if (first < iv->len && tl_rcbuf_shared(*rc)) {
+        tl_rcbuf_t* b = tl_rcbuf_create(iv->alloc, TL_MAX(min_cap, iv->len),
+                                        sizeof(tl_interval_t));
+        if (b == NULL) {
+            return TL_ENOMEM;
+        }
+        memcpy(b->data, iv->data, iv->len * sizeof(tl_interval_t));
+        tl_rcbuf_release(*rc);   /* its readers keep it */
+        *rc = b;
+    } else {
+        tl_status_t st = tl_rcbuf_reserve(iv->alloc, rc, iv->len, min_cap,
+                                          sizeof(tl_interval_t));
+        if (st != TL_OK) {
+            return st;
+        }
+    }
+    iv->data = TL_RCBUF_DATA(*rc, tl_interval_t);
+    iv->cap = (*rc)->cap;
+    return TL_OK;
+}
+
+/* Insert [t1, t2), or [t1, +inf) when t2_unbounded, at seq (F-048): the
+ * intervals [lo, hi) that touch it are replaced by their union with it. lo is
+ * the first interval ending at or after t1 and hi the first starting after
+ * t2, so a touching neighbour with the same seq merges and every interval
+ * outside [lo, hi) stays apart from the new pieces. Cost: two binary
+ * searches, the union of the k = hi - lo touched intervals, one memmove of
+ * the tail. Every allocation comes before the first write to iv, so
+ * TL_ENOMEM leaves the set unchanged (F-022). rc: NULL, or the shared buffer
+ * that holds iv's array (tl_intervals_insert_shared). */
+static tl_status_t intervals_splice(tl_intervals_t* iv, tl_rcbuf_t** rc,
+                                    tl_ts_t t1, tl_ts_t t2,
+                                    bool t2_unbounded, tl_seq_t seq) {
+    size_t lo = 0;
+    size_t hi = iv->len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (!iv->data[mid].end_unbounded && iv->data[mid].end < t1) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    hi = iv->len;
+    if (!t2_unbounded) {
+        size_t first = lo;
+        while (first < hi) {
+            size_t mid = first + (hi - first) / 2;
+            if (iv->data[mid].start <= t2) {
+                first = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    size_t k = hi - lo;
+
+    /* The union of k canonical intervals and one more has at most 2k + 1
+     * pieces. ponytail: up to three touched intervals (every point delete)
+     * fit this stack buffer, which union_impl then never grows; wider
+     * inserts take the heap. */
+    tl_interval_t local[8];
+    tl_intervals_t pieces = {.data = local, .len = 0, .cap = 8, .alloc = iv->alloc};
+    if (k > 3) {
+        pieces.data = NULL;
+        pieces.cap = 0;
+    }
+    tl_interval_t add = {.start = t1, .end = t2_unbounded ? 0 : t2,
+                         .end_unbounded = t2_unbounded, .max_seq = seq};
+    tl_status_t st = intervals_union_impl(&pieces, k > 0 ? &iv->data[lo] : NULL, k,
+                                          &add, 1);
+    size_t n = pieces.len;
+    /* Leading pieces equal to the intervals they replace are not written
+     * again: a delete after the last one, even one adjacent to it (another
+     * seq, so they do not merge), then only appends (F-043). */
+    size_t same = 0;
+    while (st == TL_OK && same < k && same < n &&
+           interval_eq(&pieces.data[same], &iv->data[lo + same])) {
+        same++;
+    }
+    if (st == TL_OK) {
+        st = (rc != NULL) ? intervals_reserve_shared(iv, rc, lo + same, iv->len - k + n)
+                          : intervals_reserve(iv, iv->len - k + n);
+    }
+    if (st == TL_OK) {
+        memmove(&iv->data[lo + n], &iv->data[hi], (iv->len - hi) * sizeof(tl_interval_t));
+        memcpy(&iv->data[lo + same], &pieces.data[same], (n - same) * sizeof(tl_interval_t));
+        iv->len = iv->len - k + n;
+    }
+    if (pieces.data != local) {
+        tl_intervals_destroy(&pieces);
+    }
+    return st;
+}
+
 tl_status_t tl_intervals_insert(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2, tl_seq_t seq) {
     TL_ASSERT(iv != NULL);
 
     if (t1 == t2) {
         return TL_OK;
     }
-    if (t1 > t2) {
+    if (t1 > t2 || seq == 0) {
         return TL_EINVAL;
     }
-    if (seq == 0) {
-        return TL_EINVAL;
-    }
-
-    if (iv->len == 0) {
-        tl_interval_t interval = {
-            .start = t1,
-            .end = t2,
-            .end_unbounded = false,
-            .max_seq = seq
-        };
-        return intervals_insert_at(iv, 0, &interval);
-    }
-
-    if (iv->len > SIZE_MAX - 2) {
-        return TL_ENOMEM;
-    }
-    tl_status_t st = intervals_reserve(iv, iv->len + 2);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    st = intervals_split_at(iv, t1);
-    if (st != TL_OK) {
-        return st;
-    }
-    st = intervals_split_at(iv, t2);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    size_t i = intervals_lower_bound(iv, t1);
-    tl_ts_t cur = t1;
-
-    while (i < iv->len) {
-        tl_interval_t* it = &iv->data[i];
-        if (it->start >= t2) {
-            break;
-        }
-
-        if (cur < it->start) {
-            tl_interval_t gap = {
-                .start = cur,
-                .end = it->start,
-                .end_unbounded = false,
-                .max_seq = seq
-            };
-            st = intervals_insert_at(iv, i, &gap);
-            if (st != TL_OK) {
-                return st;
-            }
-            i++;
-            cur = gap.end;
-            continue;
-        }
-
-        it->max_seq = TL_MAX(it->max_seq, seq);
-        TL_ASSERT(!it->end_unbounded);
-        cur = it->end;
-        i++;
-
-        if (cur >= t2) {
-            break;
-        }
-    }
-
-    if (cur < t2) {
-        tl_interval_t tail = {
-            .start = cur,
-            .end = t2,
-            .end_unbounded = false,
-            .max_seq = seq
-        };
-        st = intervals_insert_at(iv, i, &tail);
-        if (st != TL_OK) {
-            return st;
-        }
-    }
-
-    intervals_coalesce(iv);
-    return TL_OK;
+    return intervals_splice(iv, NULL, t1, t2, false, seq);
 }
 
 tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv, tl_ts_t t1, tl_seq_t seq) {
@@ -273,75 +194,29 @@ tl_status_t tl_intervals_insert_unbounded(tl_intervals_t* iv, tl_ts_t t1, tl_seq
     if (seq == 0) {
         return TL_EINVAL;
     }
+    return intervals_splice(iv, NULL, t1, 0, true, seq);
+}
 
-    if (iv->len == 0) {
-        tl_interval_t interval = {
-            .start = t1,
-            .end = 0,
-            .end_unbounded = true,
-            .max_seq = seq
-        };
-        return intervals_insert_at(iv, 0, &interval);
+tl_status_t tl_intervals_insert_shared(tl_rcbuf_t** rc, size_t* len, tl_alloc_ctx_t* alloc,
+                                       tl_ts_t t1, tl_ts_t t2, tl_seq_t seq) {
+    TL_ASSERT(rc != NULL && len != NULL && alloc != NULL);
+    TL_ASSERT(*rc != NULL || *len == 0);
+
+    if (t1 == t2) {
+        return TL_OK;
     }
-
-    if (iv->len > SIZE_MAX - 2) {
-        return TL_ENOMEM;
+    if (t1 > t2 || seq == 0) {
+        return TL_EINVAL;
     }
-    tl_status_t st = intervals_reserve(iv, iv->len + 2);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    st = intervals_split_at(iv, t1);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    size_t i = intervals_lower_bound(iv, t1);
-    tl_ts_t cur = t1;
-
-    while (i < iv->len) {
-        tl_interval_t* it = &iv->data[i];
-
-        if (cur < it->start) {
-            tl_interval_t gap = {
-                .start = cur,
-                .end = it->start,
-                .end_unbounded = false,
-                .max_seq = seq
-            };
-            st = intervals_insert_at(iv, i, &gap);
-            if (st != TL_OK) {
-                return st;
-            }
-            i++;
-            cur = gap.end;
-            continue;
-        }
-
-        it->max_seq = TL_MAX(it->max_seq, seq);
-        if (it->end_unbounded) {
-            intervals_coalesce(iv);
-            return TL_OK;
-        }
-
-        cur = it->end;
-        i++;
-    }
-
-    tl_interval_t tail = {
-        .start = cur,
-        .end = 0,
-        .end_unbounded = true,
-        .max_seq = seq
+    tl_intervals_t iv = {
+        .data = (*rc != NULL) ? TL_RCBUF_DATA(*rc, tl_interval_t) : NULL,
+        .len = *len,
+        .cap = (*rc != NULL) ? (*rc)->cap : 0,
+        .alloc = alloc
     };
-    st = intervals_insert_at(iv, iv->len, &tail);
-    if (st != TL_OK) {
-        return st;
-    }
-
-    intervals_coalesce(iv);
-    return TL_OK;
+    tl_status_t st = intervals_splice(&iv, rc, t1, t2, false, seq);
+    *len = iv.len;
+    return st;
 }
 
 /*===========================================================================*/
@@ -596,8 +471,7 @@ void tl_intervals_clip(tl_intervals_t* iv, tl_ts_t t1, tl_ts_t t2) {
         write++;
     }
 
-    iv->len = write;
-    intervals_coalesce(iv);
+    iv->len = write;   /* a canonical set stays canonical: only the ends of the survivors move (F-041) */
 }
 
 void tl_intervals_clip_lower(tl_intervals_t* iv, tl_ts_t t1) {
@@ -627,25 +501,6 @@ void tl_intervals_clip_lower(tl_intervals_t* iv, tl_ts_t t1) {
     }
 
     iv->len = write;
-    intervals_coalesce(iv);
-}
-
-/*===========================================================================*/
-/* Ownership Transfer */
-/*===========================================================================*/
-
-tl_interval_t* tl_intervals_take(tl_intervals_t* iv, size_t* out_len) {
-    TL_ASSERT(iv != NULL);
-    TL_ASSERT(out_len != NULL);
-
-    tl_interval_t* data = iv->data;
-    *out_len = iv->len;
-
-    iv->data = NULL;
-    iv->len = 0;
-    iv->cap = 0;
-
-    return data;
 }
 
 /*===========================================================================*/
@@ -714,8 +569,8 @@ bool tl_intervals_cursor_skip_to(tl_intervals_cursor_t* cur, tl_ts_t ts,
 /* Validation */
 /*===========================================================================*/
 
-/* Compiled unconditionally (not just TL_DEBUG): tl_segment_build_l0 uses it
- * for its release-mode canonical-form EINVAL contract (CLAUDE.md invariant #5). */
+/* Also the canonical-form EINVAL check of tl_segment_build_l0 (CLAUDE.md
+ * invariant #5). */
 bool tl_intervals_arr_validate(const tl_interval_t* data, size_t len) {
     if (len == 0) {
         return true;
@@ -760,8 +615,6 @@ bool tl_intervals_arr_validate(const tl_interval_t* data, size_t len) {
     return true;
 }
 
-#ifdef TL_DEBUG
-
 bool tl_intervals_validate(const tl_intervals_t* iv) {
     if (iv == NULL) {
         return false;
@@ -769,5 +622,3 @@ bool tl_intervals_validate(const tl_intervals_t* iv) {
 
     return tl_intervals_arr_validate(iv->data, iv->len);
 }
-
-#endif /* TL_DEBUG */

@@ -30,7 +30,7 @@
  * We define our own types to ensure consistent semantics across platforms.
  * These are sized for specific use cases:
  * - tl_atomic_u32: reference counts, flags
- * - tl_atomic_u64: seqlock counter, large counters
+ * - tl_atomic_u64: large counters
  *===========================================================================*/
 
 #if defined(TL_HAS_C11_ATOMICS)

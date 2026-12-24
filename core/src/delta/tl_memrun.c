@@ -127,13 +127,17 @@ void tl_memrun_release(tl_memrun_t* mr) {
     }
 
     TL_REFCOUNT_RELEASE(&mr->refcnt, {
-        if (mr->run != NULL) {
+        if (mr->run_owner != NULL) {
+            tl_rcbuf_release(mr->run_owner);
+        } else if (mr->run != NULL) {
             tl__free(mr->alloc, mr->run);
         }
         if (mr->ooo_runs != NULL) {
             tl_ooorunset_release(mr->ooo_runs);
         }
-        if (mr->tombs != NULL) {
+        if (mr->tombs_owner != NULL) {
+            tl_rcbuf_release(mr->tombs_owner);
+        } else if (mr->tombs != NULL) {
             tl__free(mr->alloc, mr->tombs);
         }
         tl__free(mr->alloc, mr);
@@ -141,10 +145,8 @@ void tl_memrun_release(tl_memrun_t* mr) {
 }
 
 /*===========================================================================
- * Validation (Debug Only)
+ * Validation
  *===========================================================================*/
-
-#ifdef TL_DEBUG
 
 static bool is_records_sorted_ts(const tl_record_t* arr, size_t len) {
     if (len <= 1) {
@@ -302,5 +304,3 @@ bool tl_memrun_validate(const tl_memrun_t* mr) {
 
     return true;
 }
-
-#endif /* TL_DEBUG */
