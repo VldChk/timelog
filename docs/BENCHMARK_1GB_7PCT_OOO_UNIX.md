@@ -4,6 +4,7 @@
 
 ## Run Context
 
+- Provenance: published in `e0eef9e` (V0.9.3). The run recorded no commit, CPU model or pinned core; its command pins none.
 - Run timestamp: `2026-02-15T13:24:33.270037`
 - Python: `3.13.12`
 - Platform: `Linux-6.17.0-14-generic-x86_64-with-glibc2.39`
@@ -138,13 +139,9 @@ Interpretation: the demo generally exceeds configured baseline thresholds by wid
 - Execution then does K-way heap merge across sources (`core/src/query/tl_merge_iter.h:10`-`core/src/query/tl_merge_iter.h:25`) plus tombstone filtering with amortized O(1) cursor checks (`core/src/query/tl_filter.h:11`-`core/src/query/tl_filter.h:23`).
 - So the general read-path statement is: `plan + merge/filter cost`, typically modeled as `O(log endpoints + M log K)` where `M` is emitted rows and `K` is active source count. With small bounded `K`, this approaches `O(log N + M)`.
 
-## Suggested README Wording
-
-Use this conservative phrasing to avoid over-claiming:
-
-> Timelog writes are append-oriented and amortized O(1) at the memtable layer. Deletes are logical tombstone inserts (complexity depends on tombstone interval state), with physical cleanup deferred to maintenance. Point lookups use component-level binary search and are effectively logarithmic when source fan-out is bounded by compaction. Range queries perform logarithmic pruning/seek plus merged iteration over matches; with bounded source fan-out this is near O(log N + M).
-
 ## Artifacts
+
+These files were not tracked and are not in the repository.
 
 - Raw stdout: `demo/benchmark_runs/timelog_demo_1gb_7pct_ooo_unix_20260215.out`
 - JSON export: `demo/benchmark_runs/timelog_demo_1gb_7pct_ooo_unix_20260215.json`

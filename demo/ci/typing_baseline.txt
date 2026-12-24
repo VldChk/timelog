@@ -1,0 +1,10 @@
+# Typing errors the typing leg (demo/ci/validate_matrix.py) accepts, at fdfe463 (CP0 fix-up): exactly these, one line
+# per error: tool, file, rule, the message's first line (no line numbers). ruff checks python/timelog; mypy --strict
+# and pyright check the staged package from its directory, so pyright resolves the timelog._timelog stub (TL_PY_313).
+# The leg fails on an error not listed here, on a listed error that no longer occurs, and on a tool version other than
+# the "version" lines. It writes the current list to <root>/logs/typing_baseline.txt: copy that file here in the commit
+# that changes the errors on purpose. Since typing-gates and stub-corrections (F-120, F-132, F-119, F-012) the
+# package is clean: no error is accepted.
+version ruff 0.16.10
+version mypy 2.4.0
+version pyright 1.1.414
