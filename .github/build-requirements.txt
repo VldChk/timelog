@@ -2,8 +2,8 @@
 # cibuildwheel through PIP_CONSTRAINT. cmake and ninja apply only when scikit-build-core finds none on the host. The
 # tools have their own file, release-requirements.txt: cibuildwheel installs build itself, with its own pins, under
 # the same PIP_CONSTRAINT on macOS and Windows, and two different pins of one package cannot both hold.
-cmake==4.4.4
+cmake==4.5.1
 ninja==1.13.2
 # scikit-build-core reads the sdist list with it. packaging floats too: cibuildwheel pins its own, and two pins cannot hold.
 pathspec==1.1.1
-scikit-build-core==1.1.2
+scikit-build-core==1.2.0
