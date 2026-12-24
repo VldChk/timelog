@@ -27,11 +27,22 @@ typedef uint64_t tl_seq_t;
 #define TL_DEFAULT_TARGET_PAGE_BYTES      ((size_t)64 * 1024)   /* 64 KiB */
 #define TL_DEFAULT_MEMTABLE_MAX_BYTES     ((size_t)1024 * 1024) /* 1 MiB */
 #define TL_DEFAULT_SEALED_MAX_RUNS        4
+#define TL_MAX_SEALED_RUNS                ((size_t)65536) /* queue array is allocated at open */
 #define TL_DEFAULT_SEALED_WAIT_MS         100
 #define TL_DEFAULT_MAINTENANCE_WAKEUP_MS  100   /* Periodic wake interval */
 #define TL_DEFAULT_MAX_DELTA_SEGMENTS     8
+#ifndef TL_DEFAULT_OOO_RUN_LIMIT   /* the enumerator's build shrinks it (F-261) */
 #define TL_DEFAULT_OOO_RUN_LIMIT          32
+#endif
 #define TL_MAX_DEBT_WINDOWS               1000
+
+/* Compaction is also due once the L0 segments hold this many tombstone
+ * intervals, below max_delta_segments (F-102): pending point deletes slow
+ * every read until a compaction folds them. Not a knob; set at compile time
+ * only so that the oracle builds (64) reach it. */
+#ifndef TL_COMPACT_TOMBSTONE_TRIGGER
+#define TL_COMPACT_TOMBSTONE_TRIGGER      4096
+#endif
 
 /* Branchless binary-search size gate.
  *
@@ -46,16 +57,20 @@ typedef uint64_t tl_seq_t;
  * can exceed that crossover under bulk-ingest config; above this gate we
  * conservatively fall back to the old branchy form. 2^18 = 262144 keeps the
  * branchless path on default-config searches (default page ~4090 records,
- * default memtable ~65536 records) while avoiding known large-array slowdowns. */
+ * default memtable ~43,690 records) while avoiding known large-array slowdowns. */
 #define TL_LOWER_BOUND_BRANCHLESS_MAX     ((size_t)1 << 18)  /* 262144 */
 
 /* OOO run sizing (internal defaults) */
 #define TL_OOO_TARGET_RUNS                16
+#ifndef TL_OOO_CHUNK_MIN_RECORDS   /* the enumerator's build shrinks it (F-261) */
 #define TL_OOO_CHUNK_MIN_RECORDS          1024
+#endif
 #define TL_OOO_CHUNK_MAX_RECORDS          16384
 
 /* Minimum page rows to prevent degenerate pages */
+#ifndef TL_MIN_PAGE_ROWS           /* the enumerator's build shrinks it (F-261) */
 #define TL_MIN_PAGE_ROWS                  16
+#endif
 
 /* Record size for byte accounting (use actual struct size to handle padding) */
 #define TL_RECORD_SIZE                    (sizeof(tl_record_t))
@@ -77,7 +92,7 @@ _Static_assert(sizeof(tl_handle_t) == 8,
 _Static_assert(sizeof(tl_record_t) == 16,
     "tl_record_t must be 16 bytes (ts + handle, no padding)");
 _Static_assert(_Alignof(tl_record_t) == 8,
-    "tl_record_t must be 8-byte aligned for efficient access");
+    "timelog requires 8-byte alignment of int64_t (32-bit x86 is not supported)");
 
 /*===========================================================================
  * Window Defaults (in time units)
@@ -135,12 +150,6 @@ typedef struct tl_maint_state   tl_maint_state_t;
  */
 #define TL_MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define TL_MAX(a, b) (((a) > (b)) ? (a) : (b))
-
-/* Array element count */
-#define TL_ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
-
-/* Pointer alignment check */
-#define TL_IS_ALIGNED(ptr, align) (((uintptr_t)(ptr) & ((align) - 1)) == 0)
 
 /* Round up to power of 2 alignment */
 #define TL_ALIGN_UP(x, align) (((x) + ((align) - 1)) & ~((align) - 1))

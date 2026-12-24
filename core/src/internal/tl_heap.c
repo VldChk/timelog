@@ -10,8 +10,9 @@ static const size_t HEAP_MIN_CAPACITY = 8;
 
 /**
  * Strict less-than for the heap order. The tie-breaker on equal timestamps
- * is mandatory: it gives the merge a stable, deterministic output across
- * runs, which downstream consumers rely on for reproducible results.
+ * is mandatory: it gives the merge a deterministic output across runs, and
+ * source order where the keys differ. Equal keys, which tl_plan.c makes when
+ * priorities saturate, leave equal timestamps in the heap's own order.
  */
 TL_INLINE bool heap_entry_less(const tl_heap_entry_t* a, const tl_heap_entry_t* b) {
     if (a->ts != b->ts) {

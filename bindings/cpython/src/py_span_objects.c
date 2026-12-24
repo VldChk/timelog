@@ -117,14 +117,11 @@ static PyObject* PyPageSpanObjectsView_getitem(PyPageSpanObjectsView* self,
     TL_PY_OBJ_LOCK(span);
     if (span->closed) {
         err = 1;
+    } else if (index < 0 || index >= (Py_ssize_t)span->len) {
+        /* sq_item: CPython has already added len() to a negative index (F-009). */
+        err = 2;
     } else {
-        Py_ssize_t len = (Py_ssize_t)span->len;
-        Py_ssize_t adj = index < 0 ? index + len : index;
-        if (adj < 0 || adj >= len) {
-            err = 2;
-        } else {
-            obj = Py_NewRef(tl_py_handle_decode(span->h[adj]));
-        }
+        obj = Py_NewRef(tl_py_handle_decode(span->h[index]));
     }
     TL_PY_OBJ_UNLOCK();
 
@@ -147,6 +144,7 @@ typedef struct {
     PyObject_HEAD
     PyObject* view;     /* Strong ref to objects view */
     Py_ssize_t index;   /* Current position */
+    int exhausted;      /* StopIteration was raised: raise it for good (F-013) */
 } PyPageSpanObjectsViewIter;
 
 static void objectsviewiter_dealloc(PyPageSpanObjectsViewIter* self)
@@ -195,13 +193,14 @@ static PyObject* objectsviewiter_next(PyPageSpanObjectsViewIter* self)
     PyObject* obj = NULL;
 
     TL_PY_OBJ_LOCK2(self, span);
-    if (self->view == NULL) {
+    if (self->view == NULL || self->exhausted) {
         err = 1;
     } else if (span->closed) {
         err = 2;
     } else {
         Py_ssize_t len = (Py_ssize_t)span->len;
         if (self->index >= len) {
+            self->exhausted = 1;
             err = 1;
         } else {
             /* h non-NULL and decode non-NULL while open — see getitem. */
@@ -288,7 +287,8 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
         return NULL;
     }
 
-    PyObject* list = PyList_New(len);
+    Py_ssize_t cap;
+    PyObject* list = tl_py_list_new(len, &cap);   /* F-295 */
     if (!list) {
         tl_pagespan_owner_decref(owner);
         return NULL;
@@ -296,7 +296,11 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
 
     for (Py_ssize_t i = 0; i < len; i++) {
         /* Decode of an encoded object pointer is never NULL. */
-        PyList_SET_ITEM(list, i, Py_NewRef(tl_py_handle_decode(h_local[i])));
+        if (tl_py_list_put(list, i, cap, Py_NewRef(tl_py_handle_decode(h_local[i]))) < 0) {
+            Py_DECREF(list);
+            tl_pagespan_owner_decref(owner);
+            return NULL;
+        }
     }
 
     tl_pagespan_owner_decref(owner);
@@ -305,8 +309,10 @@ static PyObject* PyPageSpanObjectsView_copy(PyPageSpanObjectsView* self,
 
 static PyMethodDef PyPageSpanObjectsView_methods[] = {
     {"copy", (PyCFunction)PyPageSpanObjectsView_copy, METH_NOARGS,
-     "copy() -> list[object]\n\n"
+     "copy($self, /)\n--\n\n"
      "Return a copy of all objects as a Python list."},
+    {"__reduce__", (PyCFunction)tl_py_reduce_refuse, METH_NOARGS,
+     "__reduce__($self, /)\n--\n\nRaises TypeError: a reader cannot be pickled or copied."},
     {NULL, NULL, 0, NULL}
 };
 

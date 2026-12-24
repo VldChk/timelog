@@ -3,6 +3,7 @@
 
 #include "tl_defs.h"
 #include "tl_atomic.h"
+#include "tl_log.h"   /* tl__cb_user */
 
 /*===========================================================================
  * Allocator Context
@@ -183,5 +184,16 @@ TL_INLINE size_t tl__grow_capacity(size_t current, size_t required, size_t min_c
  */
 #define TL_FREE(ctx, ptr) \
     do { tl__free((ctx), (void*)(ptr)); (ptr) = NULL; } while(0)
+
+/**
+ * Run call, a call of ctx's allocator functions, counted in tl__cb_user when
+ * they are the caller's (F-337): a timelog call from them is refused.
+ */
+#define TL__USER_CALL(ctx, call) \
+    do { \
+        if (!(ctx)->is_default) tl__cb_user++; \
+        call; \
+        if (!(ctx)->is_default) tl__cb_user--; \
+    } while (0)
 
 #endif /* TL_ALLOC_H */

@@ -193,7 +193,7 @@ TEST(page_spans_empty_timelog)
     ASSERT_NOT_NULL(tl);
 
     /* Call page_spans - should work but return empty iterator */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     /* Try to iterate - should get NULL immediately (StopIteration) */
@@ -213,7 +213,7 @@ TEST(page_spans_kind_invalid)
     PyTimelog* tl = create_timelog_default();
     ASSERT_NOT_NULL(tl);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "invalid");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "invalid");
     ASSERT_NULL(iter);
     ASSERT_EXCEPTION(PyExc_ValueError);
 
@@ -244,7 +244,7 @@ TEST(page_spans_with_data)
     ASSERT_EQ(rc, 0);
 
     /* Query page_spans */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     /* Should get at least one span */
@@ -292,7 +292,7 @@ TEST(timestamps_memoryview)
     ASSERT_EQ(rc, 0);
 
     /* Get span */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -334,7 +334,7 @@ TEST(buffer_ndim_always_one)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -374,7 +374,7 @@ TEST(buffer_write_rejected)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -414,7 +414,7 @@ TEST(close_idempotent)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -453,7 +453,7 @@ TEST(close_with_exported_buffer_raises)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -505,7 +505,7 @@ TEST(iter_exhaustion)
     int rc = append_and_flush(tl, timestamps, objects, 2);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     /* Exhaust the iterator */
@@ -545,7 +545,7 @@ TEST(iter_close)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     /* Close explicitly */
@@ -586,7 +586,7 @@ TEST(iter_context_manager)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     /* __enter__ returns self */
@@ -633,7 +633,7 @@ TEST(objects_len)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -677,7 +677,7 @@ TEST(objects_iteration)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -733,7 +733,7 @@ TEST(objects_indexing)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -802,7 +802,7 @@ TEST(objects_copy)
     int rc = append_and_flush(tl, timestamps, objects, 2);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -862,7 +862,7 @@ TEST(span_holds_pins)
     ASSERT_EQ(initial_pins, 0);
 
     /* Create span iterator and get a span */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -910,7 +910,7 @@ TEST(closed_spans_release_pins)
     ASSERT_EQ(tl_py_pins_count(tl->handle_ctx), 0);
 
     /* Create span */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -968,7 +968,7 @@ TEST(multiple_spans_share_owner)
     ASSERT_EQ(rc, 0);
 
     /* Get multiple spans */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 10000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 10000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* spans[10];
@@ -1025,7 +1025,7 @@ TEST(timestamps_match_appended_data)
     ASSERT_EQ(rc, 0);
 
     /* Get span */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1073,7 +1073,7 @@ TEST(timestamps_sorted_within_span)
     ASSERT_EQ(rc, 0);
 
     /* Get span */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1118,7 +1118,7 @@ TEST(buffer_length_correct)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1163,7 +1163,7 @@ TEST(span_start_end_ts)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1214,7 +1214,7 @@ TEST(span_len)
     int rc = append_and_flush(tl, timestamps, objects, 4);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1259,7 +1259,7 @@ TEST(buffer_format_is_q)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1299,7 +1299,7 @@ TEST(buffer_itemsize)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1340,7 +1340,7 @@ TEST(buffer_strides)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1367,6 +1367,48 @@ TEST(buffer_strides)
     close_and_dealloc(tl);
 }
 
+/**
+ * Test (F-101): a PyBUF_ND request gets a shape and no strides. PyBUF_STRIDES
+ * includes the PyBUF_ND bit, so 1.4.0's flags & PyBUF_STRIDES exported strides.
+ */
+TEST(f101_nd_buffer_has_no_strides)
+{
+    PyTimelog* tl = create_timelog_default();
+    ASSERT_NOT_NULL(tl);
+
+    PyObject* obj = PyLong_FromLong(42);
+    ASSERT_NOT_NULL(obj);
+
+    tl_ts_t timestamps[] = {100, 200, 300};
+    PyObject* objects[] = {obj, obj, obj};
+    Py_INCREF(obj);
+    Py_INCREF(obj);
+
+    int rc = append_and_flush(tl, timestamps, objects, 3);
+    ASSERT_EQ(rc, 0);
+
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
+    ASSERT_NOT_NULL(iter);
+
+    PyObject* span = PyIter_Next(iter);
+    ASSERT_NOT_NULL(span);
+
+    Py_buffer view;
+    rc = PyObject_GetBuffer(span, &view, PyBUF_ND);
+    ASSERT_EQ(rc, 0);
+    const Py_ssize_t* shape = view.shape;
+    const Py_ssize_t* strides = view.strides;
+
+    PyBuffer_Release(&view);
+    Py_DECREF(span);
+    Py_DECREF(iter);
+    Py_DECREF(obj);
+    close_and_dealloc(tl);
+
+    ASSERT_NOT_NULL(shape);
+    ASSERT_NULL(strides);
+}
+
 /*===========================================================================
  * Additional Close Semantics Tests
  *===========================================================================*/
@@ -1388,7 +1430,7 @@ TEST(operations_on_closed_span_raise)
     int rc = append_and_flush(tl, timestamps, objects, 1);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1445,7 +1487,7 @@ TEST(copy_timestamps)
     int rc = append_and_flush(tl, timestamps, objects, 3);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1494,7 +1536,7 @@ TEST(page_spans_empty_range)
     ASSERT_EQ(rc, 0);
 
     /* Query with t1 >= t2 - should return empty */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 500, 100, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 500, 100, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1527,7 +1569,7 @@ TEST(page_spans_no_overlap)
     ASSERT_EQ(rc, 0);
 
     /* Query range that doesn't overlap data */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 1000, 2000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 1000, 2000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1559,7 +1601,7 @@ TEST(page_spans_partial_range)
     ASSERT_EQ(rc, 0);
 
     /* Query partial range [200, 400) */
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 200, 400, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 200, 400, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1612,7 +1654,7 @@ TEST(many_spans_no_leak)
 
     /* Create many iterators and spans */
     for (int i = 0; i < 100; i++) {
-        PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+        PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
         ASSERT_NOT_NULL(iter);
 
         PyObject* span;
@@ -1649,7 +1691,7 @@ TEST(buffer_cycle_stress)
     int rc = append_and_flush(tl, timestamps, objects, 2);
     ASSERT_EQ(rc, 0);
 
-    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, "segment");
+    PyObject* iter = PyPageSpanIter_Create((PyObject*)tl, 0, 1000, 0, "segment");
     ASSERT_NOT_NULL(iter);
 
     PyObject* span = PyIter_Next(iter);
@@ -1718,6 +1760,7 @@ int main(void)
     run_buffer_format_is_q();
     run_buffer_itemsize();
     run_buffer_strides();
+    run_f101_nd_buffer_has_no_strides();
     run_buffer_length_correct();
 
     /* Close Semantics */

@@ -6,6 +6,7 @@
 #include "../internal/tl_recvec.h"
 #include "../internal/tl_seqvec.h"
 #include "../internal/tl_intervals.h"
+#include "../internal/tl_rcbuf.h"
 #include "../internal/tl_sync.h"
 #include "tl_memrun.h"
 
@@ -17,7 +18,9 @@
  *
  * Thread Safety:
  * - Writer operations (insert, delete, seal) require external writer_mu
- * - Sealed queue operations require tl_timelog.memtable_mu (external)
+ * - Sealed queue operations require tl_timelog.memtable_mu (external); a
+ *   memview capture reads sealed_len under writer_mu alone, which every seal
+ *   and pop holds too (D24)
  * - The memtable does NOT own its lock; tl_timelog_t provides it
  *
  * Lock ordering:
@@ -26,17 +29,33 @@
  * CRITICAL: sealed[] is preallocated to sealed_max_runs at init.
  * This eliminates realloc on the seal hot path and simplifies failure handling.
  *
+ * Shared run and tombstones (F-043): a memview captures the in-order run and
+ * the tombstones by taking a reference to their buffers, not by copying
+ * them. The writer appends past run_len, and past tombs_len for a delete later
+ * than every pending one, so the slots a reader was given never change; it
+ * grows, rewrites tombstones, or filters and shrinks at seal, in place only
+ * while no memview shares the buffer (tl_rcbuf_shared), and otherwise copies.
+ *
  *===========================================================================*/
 
 struct tl_memtable {
     /*-----------------------------------------------------------------------
      * Active State (single-writer, protected by writer_mu externally)
      *-----------------------------------------------------------------------*/
-    tl_recvec_t     active_run;       /* Append-only sorted records */
-    tl_seqvec_t     active_run_seqs;  /* Per-record seqs for active_run */
+    tl_rcbuf_t*     run;              /* In-order records [0, run_len), sorted */
+    tl_rcbuf_t*     run_seqs;         /* Their per-record seqs */
+    size_t          run_len;
     tl_recvec_t     ooo_head;         /* Mutable OOO head (append-only) */
     tl_seqvec_t     ooo_head_seqs;    /* Per-record seqs for OOO head */
-    tl_intervals_t  active_tombs;     /* Coalesced tombstone intervals */
+    tl_rcbuf_t*     tombs;            /* Tombstone intervals [0, tombs_len),
+                                       * canonical (tl_intervals.h); NULL
+                                       * while there is none */
+    size_t          tombs_len;
+    tl_recvec_t     pending_drops;    /* Records a tombstone deleted in a head
+                                       * flush; handed out at the next seal for
+                                       * their drop callbacks, freed without
+                                       * callbacks at destroy. Non-empty implies
+                                       * tombs_len > 0. */
 
     tl_ooorunset_t* ooo_runs;         /* Immutable OOO runs (pinned) */
 
@@ -45,11 +64,12 @@ struct tl_memtable {
     tl_handle_t     ooo_head_last_handle; /* Last handle appended to head */
     uint64_t        ooo_next_gen;     /* Monotonic run generation */
 
-    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to active_run */
+    tl_ts_t         last_inorder_ts;  /* Last timestamp appended to the run */
     size_t          active_bytes_est; /* Estimated bytes (run + ooo + tombs) */
 
     /*-----------------------------------------------------------------------
-     * Sealed Queue (protected by tl_timelog.memtable_mu externally)
+     * Sealed Queue (protected by tl_timelog.memtable_mu externally; a memview
+     * capture reads sealed_len under writer_mu alone, D24)
      *
      * IMPORTANT: sealed[] is preallocated to sealed_max_runs at init.
      * No realloc ever occurs on the seal path.
@@ -58,12 +78,6 @@ struct tl_memtable {
     size_t          sealed_head;      /* Ring buffer head (oldest index) */
     size_t          sealed_len;       /* Current queue length */
     size_t          sealed_max_runs;  /* Fixed capacity (from config) */
-    /*
-     * sealed_epoch is protected by memtable_mu only.
-     * Updated atomically when sealed queue changes (seal, pop).
-     * Used for flush synchronization and memview cache invalidation.
-     */
-    uint64_t        sealed_epoch;     /* Monotonic counter for queue changes */
 
     /*-----------------------------------------------------------------------
      * Configuration (immutable after init)
@@ -132,7 +146,7 @@ void tl_memtable_destroy(tl_memtable_t* mt);
  * Insert a single record.
  *
  * Algorithm:
- * - If ts >= last_inorder_ts: append to active_run (fast path)
+ * - If ts >= last_inorder_ts: append to the run (fast path)
  * - Else: append to ooo_head (unsorted, sorted on flush/seal)
  *
  * OOO head append is O(1). Sorting is deferred to head flush or seal,
@@ -154,7 +168,7 @@ tl_status_t tl_memtable_insert(tl_memtable_t* mt, tl_ts_t ts, tl_handle_t handle
  *   This is NOT a guarantee. Implementation MUST verify sortedness
  *   before using fast path.
  *
- * Fast path (bulk append to active_run):
+ * Fast path (bulk append to the run):
  * - Enabled if batch is verified sorted AND records[0].ts >= last_inorder_ts
  * - Verification: FULL check of records[i].ts <= records[i+1].ts for ALL i.
  *   NO SAMPLING.
@@ -230,14 +244,15 @@ bool tl_memtable_ooo_budget_exceeded(const tl_memtable_t* mt);
 
 /**
  * Seal active state into a memrun and push to sealed queue, optionally
- * collecting tombstone-dropped records that became unreachable during
- * mandatory head flush / active-run filtering.
+ * collecting tombstone-dropped records: those of the mandatory head flush and
+ * the active-run filtering, and those earlier head flushes left in
+ * pending_drops.
  *
  * Failure-safe: every error path that runs before the memrun is published
  * leaves the active buffers untouched, so the caller may retry without losing
- * data. The queue-full check is performed twice (before any allocation and
- * again at publish time) to translate contention into TL_EBUSY without
- * wasting work.
+ * data. The queue-full check runs once, before any allocation: only sealers
+ * grow the queue and they all hold writer_mu, so the room it found holds at
+ * publish time, where TL_VERIFY checks it (F-037).
  *
  * Ownership: caller owns *out_dropped and must free with tl__free(mt->alloc, ...).
  * *out_dropped is NULL exactly when no records were dropped. Pass NULL outputs
@@ -268,11 +283,6 @@ bool tl_memtable_is_active_empty(const tl_memtable_t* mt);
  * Check if sealed queue has memruns awaiting flush.
  */
 bool tl_memtable_has_sealed(const tl_memtable_t* mt);
-
-/**
- * Check if sealed queue is full.
- */
-bool tl_memtable_is_sealed_full(const tl_memtable_t* mt);
 
 /**
  * Peek and pin the oldest sealed memrun (for flush).
@@ -317,10 +327,6 @@ TL_INLINE size_t tl_memtable_sealed_index(const tl_memtable_t* mt, size_t offset
     size_t cap = mt->sealed_max_runs;
     size_t head = mt->sealed_head;
 
-    if (cap == 0) {
-        return 0;
-    }
-
     if (offset >= cap) {
         offset %= cap;
     }
@@ -360,10 +366,13 @@ TL_INLINE tl_memrun_t* tl_memtable_sealed_at(const tl_memtable_t* mt, size_t idx
  * @param mu         Memtable mutex (held by caller)
  * @param cond       Condvar to wait on
  * @param timeout_ms Maximum wait time in milliseconds
- * @return true if space available, false if timeout (queue still full)
+ * @param running    NULL, or a flag whose 0 ends the wait at once (the
+ *                   worker stopped: nothing will free a slot)
+ * @return true if space available, false if timeout or stop (queue still full)
  */
 bool tl_memtable_wait_for_space(const tl_memtable_t* mt, tl_mutex_t* mu,
-                                 tl_cond_t* cond, uint32_t timeout_ms);
+                                 tl_cond_t* cond, uint32_t timeout_ms,
+                                 const tl_atomic_u32* running);
 
 /*===========================================================================
  * Epoch (for snapshot caching)
@@ -380,19 +389,8 @@ TL_INLINE uint64_t tl_memtable_epoch(const tl_memtable_t* mt) {
  * Accessors
  *===========================================================================*/
 
-/**
- * Get immutable view of active run (for snapshot).
- */
-TL_INLINE const tl_record_t* tl_memtable_run_data(const tl_memtable_t* mt) {
-    return tl_recvec_data(&mt->active_run);
-}
-
-TL_INLINE const tl_seq_t* tl_memtable_run_seqs(const tl_memtable_t* mt) {
-    return tl_seqvec_data(&mt->active_run_seqs);
-}
-
 TL_INLINE size_t tl_memtable_run_len(const tl_memtable_t* mt) {
-    return tl_recvec_len(&mt->active_run);
+    return mt->run_len;
 }
 
 /**
@@ -424,29 +422,14 @@ TL_INLINE size_t tl_memtable_ooo_total_len(const tl_memtable_t* mt) {
 }
 
 /**
- * Get immutable view of active tombstones (for snapshot).
+ * The active tombstones as an immutable view, for the writer (head flush,
+ * seal) and tests; a memview pins them instead (tl_memview_capture).
  */
 TL_INLINE tl_intervals_imm_t tl_memtable_tombs_imm(const tl_memtable_t* mt) {
-    return tl_intervals_as_imm(&mt->active_tombs);
+    tl_intervals_imm_t imm;
+    imm.data = (mt->tombs != NULL) ? TL_RCBUF_DATA(mt->tombs, const tl_interval_t) : NULL;
+    imm.len = mt->tombs_len;
+    return imm;
 }
-
-/*===========================================================================
- * Validation (Debug Only)
- *===========================================================================*/
-
-#ifdef TL_DEBUG
-/**
- * Validate memtable invariants.
- * @return true if valid, false if invariants violated
- *
- * Checks:
- * - active_run is sorted (non-decreasing timestamps)
- * - ooo_head: NO sortedness check (sorted on flush/seal or at capture)
- * - active_tombs is valid (sorted, non-overlapping, coalesced)
- * - sealed[] entries are non-NULL
- * - sealed_len <= sealed_max_runs
- */
-bool tl_memtable_validate(const tl_memtable_t* mt);
-#endif
 
 #endif /* TL_MEMTABLE_H */

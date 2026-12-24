@@ -10,6 +10,8 @@ Sources:
 
 - Pages store sorted timestamp and handle columns.
 - Segments group pages and metadata bounds.
+- Pages are refcounted: a segment holds one reference per catalog page, an L1 segment can share pages with the
+  segment it replaced (F-103), and a page is freed with the last segment that holds it.
 - Manifest is immutable and copy-on-write published.
 
 ## Level Semantics

@@ -70,10 +70,10 @@ tl_status_t tl_recvec_push_n(tl_recvec_t* rv, const tl_record_t* records, size_t
  *---------------------------------------------------------------------------*/
 
 /**
- * Sort by (ts, handle) and permute a parallel sequence array in lockstep,
- * so that seqs[i] still pertains to the record that ends up at index i.
- * Allocates a small temporary buffer to keep the pairing intact during the
- * underlying qsort.
+ * Sort by (ts, handle, seq) and permute a parallel sequence array in
+ * lockstep, so that seqs[i] still pertains to the record that ends up at
+ * index i. A merge sort: O(n log n) on every input, with one temporary
+ * allocation of 24 bytes per record from the vector's allocator.
  *
  * @param seqs Parallel array; must have rv->len entries.
  * @return TL_OK on success, TL_ENOMEM on allocation failure.

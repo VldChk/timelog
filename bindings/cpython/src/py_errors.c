@@ -36,12 +36,22 @@ int TlPy_InitErrors(PyObject* module, tl_py_module_state_t* st)
      * pairwise write/clear discipline (would silently leak the survivor). */
     assert(st->exc_timelog_error == NULL && st->exc_timelog_busy_error == NULL);
 
-    error = PyErr_NewException("timelog._timelog.TimelogError", NULL, NULL);
+    /* Named for the facade that exports them (F-132): tracebacks print
+     * timelog.TimelogError, and pickle finds the class there. */
+    error = PyErr_NewExceptionWithDoc("timelog.TimelogError",
+        "Invalid state, for example a call on a closed log.\n\n"
+        "Base class of TimelogBusyError.",
+        NULL, NULL);
     if (error == NULL) {
         return -1;
     }
 
-    busy = PyErr_NewException("timelog._timelog.TimelogBusyError", error, NULL);
+    busy = PyErr_NewExceptionWithDoc("timelog.TimelogBusyError",
+        "Backpressure on a write.\n\n"
+        "A write (append, extend, bulk_append, log[ts] = obj or a delete) met\n"
+        "backpressure under busy_policy='raise'. The data WAS committed: do not\n"
+        "retry.",
+        error, NULL);
     if (busy == NULL) {
         Py_DECREF(error);
         return -1;

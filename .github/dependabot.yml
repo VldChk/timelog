@@ -1,0 +1,26 @@
+# Weekly grouped update pull requests (F-065): one for the actions, whose uses: lines name a commit SHA and its
+# `# vX.Y.Z` (Dependabot updates both), and one for the Python tooling: requirements-test.txt and pyproject.toml at
+# the root, release-requirements.txt and build-requirements.txt in .github. Alerts and security updates are
+# repository settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directories:
+      - "/"
+      - "/.github"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]
